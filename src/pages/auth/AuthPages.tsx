@@ -7,6 +7,7 @@ import { CheckCircle2, Loader2, LogOut, MailCheck, RefreshCw } from 'lucide-reac
 import { PublicLayout } from '../../components/PublicLayout';
 import { ApqoraLogo } from '../../components/ApqoraLogo';
 import { useAuth } from '../../components/AuthContext';
+import { apiUrl } from '../../lib/apiBase';
 
 const GoogleMark: React.FC = () => (
   <svg viewBox="0 0 24 24" className="w-4 h-4 shrink-0" aria-hidden="true">
@@ -255,6 +256,7 @@ export const RegisterPage: React.FC = () => {
           replace: true,
           state: {
             emailJustSent: result.verificationSent,
+            verificationProvider: result.verificationProvider,
             verificationError: result.verificationError,
           },
         });
@@ -565,19 +567,70 @@ export const VerifyEmailPage: React.FC = () => {
   const location = useLocation();
   const [params] = useSearchParams();
   const nextPath = safeNextPath(params.get('next'));
-  const navState = (location.state || {}) as { emailJustSent?: boolean; verificationError?: string };
+  const tokenParam = params.get('token');
+  const verifiedParam = params.get('verified');
+  const verifyErrorParam = params.get('verifyError');
+  const navState = (location.state || {}) as {
+    emailJustSent?: boolean;
+    verificationProvider?: 'smtp' | 'firebase';
+    verificationError?: string;
+  };
 
   const [statusMsg, setStatusMsg] = useState(
     navState.emailJustSent
-      ? 'Verification email sent! Open your inbox (and spam folder) and click the verification link.'
+      ? navState.verificationProvider === 'smtp'
+        ? 'Verification email sent via SMTP! Open your inbox (and spam folder) and click the verification link.'
+        : 'Verification email sent! Open your inbox (and spam folder) and click the verification link.'
       : ''
   );
-  const [errorMsg, setErrorMsg] = useState(navState.verificationError || '');
+  const [errorMsg, setErrorMsg] = useState(verifyErrorParam || navState.verificationError || '');
   const [sending, setSending] = useState(false);
   const [checking, setChecking] = useState(false);
+  const [confirmingToken, setConfirmingToken] = useState(Boolean(tokenParam));
   const [cooldown, setCooldown] = useState(navState.emailJustSent ? 45 : 0);
 
   const isVerified = Boolean(firebaseUser?.emailVerified || user?.emailVerified);
+
+  // Handle direct SMTP verification link (/verify-email?token=...)
+  useEffect(() => {
+    if (!tokenParam) return;
+    let active = true;
+    setConfirmingToken(true);
+    setErrorMsg('');
+    fetch(apiUrl(`/api/auth/verify-email?token=${encodeURIComponent(tokenParam)}&format=json`))
+      .then(async (res) => {
+        const data = (await res.json().catch(() => ({}))) as { ok?: boolean; error?: string };
+        if (!active) return;
+        if (!res.ok || !data.ok) {
+          setErrorMsg(data.error || 'Verification link is invalid or expired.');
+          setConfirmingToken(false);
+          return;
+        }
+        setStatusMsg('Email verified successfully! Opening your workspace…');
+        if (authReady && user) {
+          await refreshVerificationStatus();
+          navigate(nextPath, { replace: true });
+        } else {
+          setConfirmingToken(false);
+        }
+      })
+      .catch(() => {
+        if (!active) return;
+        setErrorMsg('Unable to verify link right now. Please try again.');
+        setConfirmingToken(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [tokenParam, authReady, user, refreshVerificationStatus, navigate, nextPath]);
+
+  // Handle redirect-style confirmation (/verify-email?verified=1)
+  useEffect(() => {
+    if (verifiedParam !== '1' || !authReady || !user) return;
+    void refreshVerificationStatus().then((ok) => {
+      if (ok) navigate(nextPath, { replace: true });
+    });
+  }, [verifiedParam, authReady, user, refreshVerificationStatus, navigate, nextPath]);
 
   useEffect(() => {
     if (cooldown <= 0) return;
@@ -587,7 +640,7 @@ export const VerifyEmailPage: React.FC = () => {
 
   // Automatically detect verification when user returns to this tab or clicks the email link
   useEffect(() => {
-    if (!authReady || !user || isVerified) return;
+    if (!authReady || !user || isVerified || confirmingToken) return;
 
     const checkSilently = async () => {
       try {
@@ -607,21 +660,50 @@ export const VerifyEmailPage: React.FC = () => {
       clearInterval(interval);
       window.removeEventListener('focus', onFocus);
     };
-  }, [authReady, user, isVerified, refreshVerificationStatus, navigate, nextPath]);
+  }, [authReady, user, isVerified, confirmingToken, refreshVerificationStatus, navigate, nextPath]);
 
-  if (!authReady) {
+  if (!authReady || confirmingToken) {
     return (
       <div className="min-h-screen flex items-center justify-center bg-slate-50 dark:bg-[#0B1117]">
         <div className="inline-flex items-center gap-2.5 text-sm text-slate-600 dark:text-slate-300">
           <Loader2 className="w-4 h-4 animate-spin text-emerald-600" />
-          <span>Checking verification status…</span>
+          <span>{confirmingToken ? 'Confirming verification link…' : 'Checking verification status…'}</span>
         </div>
       </div>
     );
   }
 
   if (!user) {
-    return <Navigate to="/login" replace />;
+    return (
+      <PublicLayout>
+        <div className="max-w-md mx-auto px-4 py-16">
+          <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0F172A] p-7 sm:p-8 space-y-5 text-center">
+            <div className="w-14 h-14 rounded-2xl bg-emerald-50 dark:bg-emerald-950/60 flex items-center justify-center mx-auto">
+              <MailCheck className="w-7 h-7 text-emerald-700 dark:text-emerald-400" />
+            </div>
+            <h1 className="text-xl font-display font-bold text-slate-900 dark:text-white">
+              {statusMsg ? 'Email Verified' : 'Verify Your Email'}
+            </h1>
+            {statusMsg && (
+              <div className="rounded-lg border border-emerald-200 dark:border-emerald-900 bg-emerald-50 dark:bg-emerald-950/30 px-3.5 py-2.5 text-xs text-emerald-900 dark:text-emerald-200">
+                {statusMsg}
+              </div>
+            )}
+            {errorMsg && (
+              <div className="rounded-lg border border-red-200 dark:border-red-900 bg-red-50 dark:bg-red-950/30 px-3.5 py-2.5 text-xs text-red-800 dark:text-red-300">
+                {errorMsg}
+              </div>
+            )}
+            <Link
+              to="/login"
+              className="inline-flex items-center justify-center w-full px-4 py-2.5 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white text-sm font-semibold"
+            >
+              Sign In to Continue
+            </Link>
+          </div>
+        </div>
+      </PublicLayout>
+    );
   }
 
   if (isVerified) {
@@ -634,8 +716,12 @@ export const VerifyEmailPage: React.FC = () => {
     setErrorMsg('');
     setStatusMsg('');
     try {
-      await sendVerificationEmail();
-      setStatusMsg('A fresh verification link has been sent. Please check Inbox and Spam/Junk.');
+      const provider = await sendVerificationEmail();
+      setStatusMsg(
+        provider === 'smtp'
+          ? 'A fresh verification link was sent via SMTP. Please check Inbox and Spam/Junk.'
+          : 'A fresh verification link has been sent. Please check Inbox and Spam/Junk.'
+      );
       setCooldown(60);
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Unable to send verification email.');
@@ -717,7 +803,11 @@ export const VerifyEmailPage: React.FC = () => {
             >
               {sending && <Loader2 className="w-4 h-4 animate-spin" />}
               <span>
-                {cooldown > 0 ? `Resend Verification Email (${cooldown}s)` : 'Resend Verification Email'}
+                {cooldown > 0
+                  ? `Resend Verification Email (${cooldown}s)`
+                  : navState.emailJustSent
+                  ? 'Resend Verification Email'
+                  : 'Send Verification Email'}
               </span>
             </button>
           </div>

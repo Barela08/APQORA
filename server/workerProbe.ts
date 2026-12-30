@@ -4,6 +4,7 @@ import path from 'path';
 import { promisify } from 'util';
 import type { EnvironmentProbeResult, IntegrationStatus } from '../src/lib/types';
 import { getFirebaseProjectId } from './firebaseAuth';
+import { getPublicSmtpStatus } from './mailer';
 
 const execFileAsync = promisify(execFile);
 
@@ -86,6 +87,7 @@ export async function probeEnvironment(): Promise<EnvironmentProbeResult> {
   }
 
   const storage = measureArtifactStorage();
+  const smtp = getPublicSmtpStatus();
 
   const integrations: IntegrationStatus[] = [
     {
@@ -180,6 +182,20 @@ export async function probeEnvironment(): Promise<EnvironmentProbeResult> {
         'Enable Firebase Cloud Messaging in your Firebase Console.',
         'Drop google-services.json into app/ before compiling the APK.',
         'Set FCM_SERVER_KEY on your backend notification service.',
+      ],
+    },
+    {
+      id: 'smtp_email',
+      name: 'Outbound SMTP Mail Server',
+      category: 'email',
+      configured: smtp.configured,
+      detail: smtp.configured
+        ? `Active (${smtp.host}:${smtp.port}, source: ${smtp.source === 'admin_panel' ? 'Admin Panel' : 'Environment'}).`
+        : 'SMTP server is not configured. Configure it in Admin → Mail & SMTP or backend env vars.',
+      requiredEnvVars: ['SMTP_HOST', 'SMTP_PORT', 'SMTP_USER', 'SMTP_PASSWORD', 'SMTP_FROM'],
+      setupSteps: [
+        'Open Admin → Mail & SMTP to configure SMTP host, port, credentials, and sender address.',
+        'Or set SMTP_HOST, SMTP_PORT, SMTP_USER, SMTP_PASSWORD, SMTP_FROM on the Node backend (server.ts).',
       ],
     },
     {

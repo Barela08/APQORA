@@ -26,6 +26,8 @@ import {
   QrCode,
   Link2,
   LogOut,
+  Mail,
+  Send,
 } from 'lucide-react';
 import { AdminLayout } from '../../components/AdminLayout';
 import { ApqoraLogo } from '../../components/ApqoraLogo';
@@ -74,12 +76,11 @@ import {
 // Real Firebase Authentication only — zero hardcoded passwords.
 // ---------------------------------------------------------------------------
 export const AdminLoginPage: React.FC = () => {
-  const { user, authReady, loginWithEmail, signInWithGoogle, settings, logout } = useAuth();
+  const { user, authReady, loginWithEmail, settings, logout } = useAuth();
   const navigate = useNavigate();
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [submitting, setSubmitting] = useState(false);
-  const [googleLoading, setGoogleLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
 
   if (!authReady) {
@@ -107,11 +108,6 @@ export const AdminLoginPage: React.FC = () => {
     setSubmitting(true);
     try {
       const profile = await loginWithEmail(email.trim(), password);
-      if (!profile.emailVerified) {
-        await logout();
-        setErrorMsg('Please verify your administrator email address before accessing /admin.');
-        return;
-      }
       if (!isAnyAdminRole(profile.role)) {
         await logout();
         setErrorMsg(`Access denied: ${profile.email} does not have administrator privileges.`);
@@ -122,25 +118,6 @@ export const AdminLoginPage: React.FC = () => {
       setErrorMsg(err instanceof Error ? err.message : 'Administrator sign-in failed.');
     } finally {
       setSubmitting(false);
-    }
-  };
-
-  const handleGoogle = async () => {
-    setErrorMsg('');
-    setGoogleLoading(true);
-    try {
-      const profile = await signInWithGoogle();
-      if (!profile) return;
-      if (!isAnyAdminRole(profile.role)) {
-        await logout();
-        setErrorMsg(`Access denied: ${profile.email} does not have administrator privileges.`);
-        return;
-      }
-      navigate('/admin', { replace: true });
-    } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Google sign-in failed.');
-    } finally {
-      setGoogleLoading(false);
     }
   };
 
@@ -217,33 +194,13 @@ export const AdminLoginPage: React.FC = () => {
 
             <button
               type="submit"
-              disabled={submitting || googleLoading}
+              disabled={submitting}
               className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg bg-emerald-700 hover:bg-emerald-800 disabled:opacity-60 text-white text-sm font-semibold cursor-pointer"
             >
               {submitting && <Loader2 className="w-4 h-4 animate-spin" />}
               <span>Sign In to Admin Console</span>
             </button>
           </form>
-
-          {settings.googleOAuthEnabled && (
-            <>
-              <div className="flex items-center gap-3 text-xs text-slate-400">
-                <div className="h-px flex-1 bg-slate-200 dark:bg-slate-800" />
-                <span>or</span>
-                <div className="h-px flex-1 bg-slate-200 dark:bg-slate-800" />
-              </div>
-
-              <button
-                type="button"
-                disabled={googleLoading || submitting}
-                onClick={handleGoogle}
-                className="w-full inline-flex items-center justify-center gap-2.5 px-4 py-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#0B1117] hover:bg-slate-50 dark:hover:bg-slate-800 text-sm font-semibold text-slate-800 dark:text-slate-100 cursor-pointer disabled:opacity-60"
-              >
-                {googleLoading && <Loader2 className="w-4 h-4 animate-spin" />}
-                <span>Continue with Authorized Google Account</span>
-              </button>
-            </>
-          )}
 
           <div className="pt-2 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between text-xs text-slate-500">
             <Link to="/" className="hover:text-slate-900 dark:hover:text-white">
@@ -266,7 +223,7 @@ export const AdminAccessGate: React.FC<{
   requireSuperAdmin?: boolean;
   children: React.ReactNode;
 }> = ({ requireSuperAdmin = false, children }) => {
-  const { user, firebaseUser, authReady, logout } = useAuth();
+  const { user, authReady, logout } = useAuth();
 
   if (!authReady) {
     return (
@@ -281,10 +238,6 @@ export const AdminAccessGate: React.FC<{
 
   if (!user) {
     return <AdminLoginPage />;
-  }
-
-  if (!user.emailVerified && !firebaseUser?.emailVerified) {
-    return <Navigate to="/verify-email?next=/admin" replace />;
   }
 
   if (!isAnyAdminRole(user.role) || (requireSuperAdmin && user.role !== 'super_admin')) {
@@ -416,6 +369,42 @@ export const AdminOverviewPage: React.FC = () => {
             Inspect Workers
           </Link>
         </section>
+
+        {/* Quick Admin Operations */}
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+          <Link
+            to="/admin/mail"
+            className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0F172A] p-5 hover:border-emerald-500 transition-colors flex items-start gap-3.5"
+          >
+            <div className="w-10 h-10 rounded-lg bg-emerald-50 dark:bg-emerald-950/60 flex items-center justify-center shrink-0">
+              <Mail className="w-5 h-5 text-emerald-700 dark:text-emerald-400" />
+            </div>
+            <div className="space-y-0.5">
+              <h3 className="text-sm font-display font-bold text-slate-900 dark:text-white">
+                Mail &amp; SMTP Center
+              </h3>
+              <p className="text-xs text-slate-500 dark:text-slate-400">
+                Configure SMTP settings, test delivery, email users or broadcast announcements, and inspect sent mail logs.
+              </p>
+            </div>
+          </Link>
+          <Link
+            to="/admin/inquiries"
+            className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0F172A] p-5 hover:border-emerald-500 transition-colors flex items-start gap-3.5"
+          >
+            <div className="w-10 h-10 rounded-lg bg-slate-100 dark:bg-slate-800 flex items-center justify-center shrink-0">
+              <Send className="w-5 h-5 text-slate-700 dark:text-slate-300" />
+            </div>
+            <div className="space-y-0.5">
+              <h3 className="text-sm font-display font-bold text-slate-900 dark:text-white">
+                Support Inquiries
+              </h3>
+              <p className="text-xs text-slate-500 dark:text-slate-400">
+                Review incoming support tickets and send direct SMTP email replies right from the console.
+              </p>
+            </div>
+          </Link>
+        </div>
 
         {/* Recent Admin Activity */}
         <section className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0F172A] overflow-hidden">
@@ -1824,9 +1813,11 @@ export const AdminDownloadsPage: React.FC = () => {
 // 7. Support & Contact Inquiries
 // ---------------------------------------------------------------------------
 export const AdminInquiriesPage: React.FC = () => {
-  const { user: actor } = useAuth();
+  const { user: actor, apiFetch } = useAuth();
   const queryClient = useQueryClient();
   const [replyDrafts, setReplyDrafts] = useState<Record<string, string>>({});
+  const [sendingId, setSendingId] = useState<string | null>(null);
+  const [feedback, setFeedback] = useState<Record<string, { ok: boolean; text: string }>>({});
   const inquiriesQ = useQuery({ queryKey: ['admin-inquiries'], queryFn: adminListInquiries });
 
   const updateInquiry = async (inq: InquiryRecord, status: InquiryRecord['status']) => {
@@ -1848,6 +1839,51 @@ export const AdminInquiriesPage: React.FC = () => {
       details: `Marked inquiry from ${inq.email} as ${status}`,
     });
     await queryClient.invalidateQueries({ queryKey: ['admin-inquiries'] });
+  };
+
+  const sendEmailReply = async (inq: InquiryRecord) => {
+    if (!actor || !isAnyAdminRole(actor.role)) return;
+    const reply = (replyDrafts[inq.id] ?? inq.adminReply ?? '').trim();
+    if (!reply) {
+      setFeedback((prev) => ({
+        ...prev,
+        [inq.id]: { ok: false, text: 'Write a reply message before sending email.' },
+      }));
+      return;
+    }
+    setSendingId(inq.id);
+    setFeedback((prev) => {
+      const next = { ...prev };
+      delete next[inq.id];
+      return next;
+    });
+    try {
+      await apiFetch('/api/admin/mail/send', {
+        method: 'POST',
+        body: JSON.stringify({
+          recipients: [inq.email],
+          subject: `Re: ${inq.topic} — APQORA Support`,
+          message: `Hi ${inq.fullName},\n\n${reply}\n\nBest regards,\nAPQORA Support (HackifyPro)`,
+          type: 'support_reply',
+        }),
+      });
+      await updateInquiry(inq, 'in_progress');
+      setFeedback((prev) => ({
+        ...prev,
+        [inq.id]: { ok: true, text: `Email reply sent to ${inq.email} via SMTP.` },
+      }));
+      await queryClient.invalidateQueries({ queryKey: ['admin-mail-logs'] });
+    } catch (err) {
+      setFeedback((prev) => ({
+        ...prev,
+        [inq.id]: {
+          ok: false,
+          text: err instanceof Error ? err.message : 'Failed to send email reply via SMTP.',
+        },
+      }));
+    } finally {
+      setSendingId(null);
+    }
   };
 
   const items = inquiriesQ.data ?? [];
@@ -1877,13 +1913,37 @@ export const AdminInquiriesPage: React.FC = () => {
               </div>
               <p className="text-sm text-slate-700 dark:text-slate-300">{inq.message}</p>
               <textarea
-                rows={2}
+                rows={3}
                 value={replyDrafts[inq.id] ?? inq.adminReply ?? ''}
                 onChange={(e) => setReplyDrafts((prev) => ({ ...prev, [inq.id]: e.target.value }))}
-                placeholder="Write a reply visible to the user (if submitted while signed in)…"
+                placeholder="Write a reply to save on the ticket or email directly via SMTP…"
                 className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#0B1117] px-3 py-2 text-xs"
               />
+              {feedback[inq.id] && (
+                <div
+                  className={`rounded-lg px-3 py-2 text-xs ${
+                    feedback[inq.id].ok
+                      ? 'bg-emerald-50 dark:bg-emerald-950/30 text-emerald-800 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-900'
+                      : 'bg-red-50 dark:bg-red-950/30 text-red-800 dark:text-red-300 border border-red-200 dark:border-red-900'
+                  }`}
+                >
+                  {feedback[inq.id].text}
+                </div>
+              )}
               <div className="flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  disabled={sendingId === inq.id}
+                  onClick={() => sendEmailReply(inq)}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900 hover:opacity-90 text-xs font-semibold cursor-pointer disabled:opacity-60"
+                >
+                  {sendingId === inq.id ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <Send className="w-3.5 h-3.5" />
+                  )}
+                  <span>Send Email Reply</span>
+                </button>
                 <button
                   type="button"
                   onClick={() => updateInquiry(inq, 'in_progress')}

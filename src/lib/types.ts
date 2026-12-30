@@ -327,6 +327,39 @@ export interface EnvironmentProbeResult {
   integrations: IntegrationStatus[];
 }
 
+export type MailLogType =
+  | 'verification'
+  | 'admin_broadcast'
+  | 'admin_direct'
+  | 'support_reply'
+  | 'smtp_test';
+
+export interface MailLogRecord {
+  id: string;
+  to: string;
+  subject: string;
+  type: MailLogType;
+  status: 'sent' | 'failed';
+  error: string | null;
+  messageId: string | null;
+  actorEmail: string;
+  sentAt: string;
+}
+
+export interface SmtpSettingsPublic {
+  configured: boolean;
+  source: 'admin_panel' | 'env' | 'none';
+  host: string;
+  port: number;
+  secure: boolean;
+  user: string;
+  hasPassword: boolean;
+  fromEmail: string;
+  fromName: string;
+  updatedAt: string | null;
+  updatedBy: string | null;
+}
+
 export const DEFAULT_PLATFORM_SETTINGS: PlatformSettings = {
   platformName: 'APQORA',
   companyName: 'HackifyPro',

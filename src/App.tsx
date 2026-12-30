@@ -40,6 +40,7 @@ import {
   AdminUsersPage,
   AdminWorkersPage,
 } from './pages/admin/AdminPages';
+import { AdminMailPage } from './pages/admin/AdminMailPage';
 
 const ProtectedRoute: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const { user, firebaseUser, authReady } = useAuth();
@@ -83,6 +84,7 @@ export default function App() {
             <Route path="/how-it-works" element={<HowItWorksPage />} />
             <Route path="/docs" element={<DocsPage />} />
             <Route path="/faq" element={<FaqPage />} />
+            <Route path="/support" element={<ContactPage />} />
             <Route path="/contact" element={<ContactPage />} />
             <Route path="/brand" element={<BrandIdentityPage />} />
             <Route path="/privacy" element={<PrivacyPage />} />
@@ -117,6 +119,7 @@ export default function App() {
             <Route path="/admin/builds" element={<AdminAccessGate><AdminBuildsPage /></AdminAccessGate>} />
             <Route path="/admin/workers" element={<AdminAccessGate><AdminWorkersPage /></AdminAccessGate>} />
             <Route path="/admin/downloads" element={<AdminAccessGate><AdminDownloadsPage /></AdminAccessGate>} />
+            <Route path="/admin/mail" element={<AdminAccessGate><AdminMailPage /></AdminAccessGate>} />
             <Route path="/admin/inquiries" element={<AdminAccessGate><AdminInquiriesPage /></AdminAccessGate>} />
             <Route path="/admin/roles" element={<AdminAccessGate requireSuperAdmin><AdminRolesPage /></AdminAccessGate>} />
             <Route path="/admin/settings" element={<AdminAccessGate><AdminSettingsPage /></AdminAccessGate>} />

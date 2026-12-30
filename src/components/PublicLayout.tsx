@@ -8,8 +8,8 @@ import { useAuth } from './AuthContext';
 const NAV_LINKS = [
   { to: '/features', label: 'Features' },
   { to: '/how-it-works', label: 'How It Works' },
-  { to: '/brand', label: 'Brand' },
   { to: '/docs', label: 'Docs' },
+  { to: '/support', label: 'Support' },
   { to: '/contact', label: 'Contact' },
 ];
 
@@ -142,6 +142,7 @@ export const PublicLayout: React.FC<{ children: React.ReactNode }> = ({ children
                 Company &amp; Legal
               </h3>
               <ul className="space-y-2 text-sm text-slate-600 dark:text-slate-400">
+                <li><Link to="/support" className="hover:text-slate-900 dark:hover:text-white">Support</Link></li>
                 <li><Link to="/faq" className="hover:text-slate-900 dark:hover:text-white">FAQ</Link></li>
                 <li><Link to="/contact" className="hover:text-slate-900 dark:hover:text-white">Contact</Link></li>
                 <li><Link to="/privacy" className="hover:text-slate-900 dark:hover:text-white">Privacy Policy</Link></li>

@@ -19,6 +19,18 @@ import {
 } from './server/apkBuilder';
 import { probeEnvironment } from './server/workerProbe';
 import {
+  buildBrandedEmail,
+  consumeVerificationToken,
+  createVerificationToken,
+  getEffectiveSmtpConfig,
+  getPublicSmtpStatus,
+  isUserSmtpVerified,
+  listMailLogs,
+  saveSmtpSettings,
+  sendMailAndLog,
+  testSmtpConnection,
+} from './server/mailer';
+import {
   getFirebaseProjectId,
   verifyFirebaseIdToken,
   type VerifiedFirebaseUser,
@@ -221,7 +233,15 @@ async function requireFirebaseAuth(req: Request, res: Response, next: NextFuncti
 }
 
 function requireVerifiedEmail(req: Request, res: Response, next: NextFunction) {
-  if (!req.firebaseUser?.emailVerified) {
+  const fbUser = req.firebaseUser;
+  if (!fbUser) {
+    return res.status(401).json({ error: 'Authentication required. Please sign in.' });
+  }
+  const verified =
+    Boolean(fbUser.emailVerified) ||
+    isUserSmtpVerified(fbUser.uid) ||
+    isBootstrappedSuperAdminEmail(fbUser.email);
+  if (!verified) {
     return res.status(403).json({
       error: 'Please verify your email address before analyzing websites or building apps.',
     });
@@ -234,8 +254,8 @@ async function requireAdminAuth(req: Request, res: Response, next: NextFunction)
     const user = req.firebaseUser;
     if (!user) return res.status(401).json({ error: 'Unauthorized.' });
 
-    // Verified bootstrapped super admin
-    if (user.emailVerified && isBootstrappedSuperAdminEmail(user.email)) {
+    // Authorized bootstrapped super admin (still requires valid signed Firebase ID token)
+    if (isBootstrappedSuperAdminEmail(user.email)) {
       return next();
     }
 
@@ -326,6 +346,19 @@ async function startServer() {
   const analyzeLimiter = createRateLimiter(25, 60_000);
   const buildLimiter = createRateLimiter(15, 60_000);
   const publicDownloadLimiter = createRateLimiter(60, 60_000);
+  const verifyMailLimiter = createRateLimiter(5, 60_000);
+  const adminMailLimiter = createRateLimiter(30, 60_000);
+
+  function getFrontendBaseUrl(req: Request): string {
+    const originHeader = String(req.headers.origin || '').trim().replace(/\/+$/, '');
+    if (originHeader && allowedOrigins.includes(originHeader)) {
+      return originHeader;
+    }
+    if (allowedOrigins.length > 0 && /^https?:\/\//.test(allowedOrigins[0])) {
+      return allowedOrigins[0];
+    }
+    return getBaseUrl(req);
+  }
 
   // Health endpoint
   app.get('/api/health', (_req, res) => {
@@ -333,8 +366,92 @@ async function startServer() {
       ok: true,
       service: 'APQORA',
       owner: 'HackifyPro',
+      smtpConfigured: getEffectiveSmtpConfig().configured,
       timestamp: new Date().toISOString(),
     });
+  });
+
+  // Check caller's verification status across Firebase Auth and server-side SMTP verification
+  app.get('/api/auth/verification-status', requireFirebaseAuth, (req, res) => {
+    const fbUser = req.firebaseUser!;
+    const firebaseVerified = Boolean(fbUser.emailVerified);
+    const smtpVerified = isUserSmtpVerified(fbUser.uid);
+    const isAdminEmail = isBootstrappedSuperAdminEmail(fbUser.email);
+    res.json({
+      emailVerified: firebaseVerified || smtpVerified || isAdminEmail,
+      firebaseVerified,
+      smtpVerified,
+      smtpConfigured: getEffectiveSmtpConfig().configured,
+    });
+  });
+
+  // Send cryptographic verification email via configured SMTP server
+  app.post('/api/auth/send-verification', requireFirebaseAuth, verifyMailLimiter, async (req, res) => {
+    const fbUser = req.firebaseUser!;
+    if (!fbUser.email) {
+      return res.status(400).json({ error: 'Account has no email address associated with it.' });
+    }
+    const cfg = getEffectiveSmtpConfig();
+    if (!cfg.configured) {
+      return res.status(503).json({
+        error: 'SMTP server is not configured on this backend yet.',
+        code: 'smtp_not_configured',
+      });
+    }
+
+    const { rawToken } = createVerificationToken(fbUser.uid, fbUser.email);
+    const frontendBase = getFrontendBaseUrl(req);
+    const verifyUrl = `${frontendBase}/verify-email?token=${encodeURIComponent(rawToken)}`;
+
+    const emailContent = buildBrandedEmail({
+      preheader: 'Verify your APQORA email address to unlock your workspace.',
+      heading: 'Verify your email address',
+      bodyText: `Welcome to APQORA (a product of HackifyPro).\n\nClick the button below to verify ${fbUser.email} and unlock your dashboard and website-to-Android builder.\n\nThis verification link expires in 24 hours and can be used once.`,
+      actionLabel: 'Verify Email Address',
+      actionUrl: verifyUrl,
+      footerNote: 'If you did not create an APQORA account, you can safely ignore this email.',
+    });
+
+    const log = await sendMailAndLog({
+      to: fbUser.email,
+      subject: 'Verify your APQORA account email',
+      text: emailContent.text,
+      html: emailContent.html,
+      type: 'verification',
+      actorEmail: 'system@apqora',
+    });
+
+    if (log.status !== 'sent') {
+      return res.status(502).json({
+        error: log.error || 'Failed to deliver verification email via SMTP.',
+        code: 'smtp_send_failed',
+      });
+    }
+
+    return res.json({ ok: true, provider: 'smtp', messageId: log.messageId });
+  });
+
+  // Public SMTP verification token endpoint (supports both JSON and browser redirect)
+  app.get('/api/auth/verify-email', publicDownloadLimiter, (req, res) => {
+    const token = String(req.query.token || '').trim();
+    const wantsJson = req.query.format === 'json' || String(req.headers.accept || '').includes('application/json');
+    const result = consumeVerificationToken(token);
+
+    if (wantsJson) {
+      if (!result.ok) {
+        return res.status(400).json({ ok: false, error: result.error || 'Invalid verification link.' });
+      }
+      return res.json({ ok: true, email: result.email });
+    }
+
+    const base = getFrontendBaseUrl(req);
+    if (!result.ok) {
+      return res.redirect(
+        302,
+        `${base}/verify-email?verifyError=${encodeURIComponent(result.error || 'Invalid verification link.')}`
+      );
+    }
+    return res.redirect(302, `${base}/verify-email?verified=1`);
   });
 
   // Live SSRF-protected website analysis (requires verified Firebase ID token & email)
@@ -793,6 +910,116 @@ async function startServer() {
     saveArtifactIndex(index);
 
     res.json({ link: formatAdminLink(getBaseUrl(req), entry) });
+  });
+
+  // Admin: get masked SMTP configuration (NEVER returns stored password)
+  app.get('/api/admin/smtp', requireAdminAuth, (_req, res) => {
+    res.json({ smtp: getPublicSmtpStatus() });
+  });
+
+  // Admin: update runtime SMTP configuration
+  app.put('/api/admin/smtp', requireAdminAuth, (req, res) => {
+    const schema = z.object({
+      host: z.string().trim().min(1, 'SMTP host is required').max(200),
+      port: z.number().int().min(1).max(65535),
+      secure: z.boolean(),
+      user: z.string().trim().max(200).optional().default(''),
+      password: z.string().max(400).optional().default(''),
+      clearPassword: z.boolean().optional().default(false),
+      fromEmail: z.string().trim().email('Enter a valid From email address').max(200),
+      fromName: z.string().trim().min(1).max(120).optional().default('APQORA (HackifyPro)'),
+    });
+    const parsed = schema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid SMTP settings.' });
+    }
+    const actorEmail = req.firebaseUser?.email || 'admin';
+    const smtp = saveSmtpSettings(parsed.data, actorEmail);
+    return res.json({ smtp });
+  });
+
+  // Admin: test SMTP connection and optionally send a real test email
+  app.post('/api/admin/smtp/test', requireAdminAuth, adminMailLimiter, async (req, res) => {
+    const schema = z.object({
+      testRecipient: z.string().trim().email('Enter a valid test recipient email').max(200).optional().or(z.literal('')),
+    });
+    const parsed = schema.safeParse(req.body || {});
+    if (!parsed.success) {
+      return res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid test recipient email.' });
+    }
+    const actorEmail = req.firebaseUser?.email || 'admin';
+    const result = await testSmtpConnection({
+      testRecipient: parsed.data.testRecipient || undefined,
+      actorEmail,
+    });
+    if (!result.ok) {
+      return res.status(502).json(result);
+    }
+    return res.json(result);
+  });
+
+  // Admin: send direct, broadcast, or support reply email via SMTP and record delivery logs
+  app.post('/api/admin/mail/send', requireAdminAuth, adminMailLimiter, async (req, res) => {
+    const schema = z.object({
+      recipients: z.array(z.string().trim().email('One or more recipient emails are invalid').max(200)).min(1).max(200),
+      subject: z.string().trim().min(2, 'Subject is required').max(200),
+      message: z.string().trim().min(2, 'Message body is required').max(10_000),
+      type: z.enum(['admin_direct', 'admin_broadcast', 'support_reply']).optional().default('admin_direct'),
+    });
+    const parsed = schema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid email payload.' });
+    }
+
+    const cfg = getEffectiveSmtpConfig();
+    if (!cfg.configured) {
+      return res.status(503).json({
+        error: 'SMTP server is not configured. Save your SMTP settings first in Admin → Mail & SMTP.',
+      });
+    }
+
+    const uniqueRecipients = Array.from(
+      new Set(parsed.data.recipients.map((email) => email.trim().toLowerCase()))
+    );
+    const actorEmail = req.firebaseUser?.email || 'admin';
+    const branded = buildBrandedEmail({
+      preheader: parsed.data.subject,
+      heading: parsed.data.subject,
+      bodyText: parsed.data.message,
+      footerNote:
+        parsed.data.type === 'support_reply'
+          ? 'This reply was sent from APQORA Support (a product of HackifyPro).'
+          : 'This message was sent from the APQORA Admin Console (a product of HackifyPro).',
+    });
+
+    const logs = [];
+    for (const recipient of uniqueRecipients) {
+      const log = await sendMailAndLog({
+        to: recipient,
+        subject: parsed.data.subject,
+        text: branded.text,
+        html: branded.html,
+        type: parsed.data.type,
+        actorEmail,
+      });
+      logs.push(log);
+    }
+
+    const sentCount = logs.filter((l) => l.status === 'sent').length;
+    const failedCount = logs.length - sentCount;
+    return res.status(sentCount > 0 || failedCount === 0 ? 200 : 502).json({
+      ok: sentCount > 0 && failedCount === 0,
+      total: logs.length,
+      sentCount,
+      failedCount,
+      logs,
+      error: failedCount > 0 && sentCount === 0 ? logs[0]?.error || 'SMTP delivery failed.' : undefined,
+    });
+  });
+
+  // Admin: list sent/failed email logs
+  app.get('/api/admin/mail/logs', requireAdminAuth, (_req, res) => {
+    res.json({ logs: listMailLogs(250) });
   });
 
   // Honest environment / worker probe (requires verified Firebase user)

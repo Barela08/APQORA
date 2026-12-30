@@ -41,6 +41,7 @@ export interface LimitSummary {
 export interface RegisterResult {
   profile: UserProfile;
   verificationSent: boolean;
+  verificationProvider?: 'smtp' | 'firebase';
   verificationError?: string;
 }
 
@@ -53,7 +54,7 @@ interface AuthContextValue {
   signInWithGoogle: () => Promise<UserProfile | null>;
   loginWithEmail: (email: string, password: string) => Promise<UserProfile>;
   registerWithEmail: (fullName: string, email: string, password: string) => Promise<RegisterResult>;
-  sendVerificationEmail: () => Promise<void>;
+  sendVerificationEmail: () => Promise<'smtp' | 'firebase'>;
   refreshVerificationStatus: () => Promise<boolean>;
   requestPasswordReset: (email: string) => Promise<void>;
   completePasswordReset: (oobCode: string, newPassword: string) => Promise<void>;
@@ -105,24 +106,91 @@ function friendlyAuthError(err: unknown): Error {
     return new Error('For security, please sign out and sign back in before changing your password.');
   }
   if (code === 'auth/too-many-requests') {
-    return new Error('Too many attempts. Please wait a moment and try again.');
+    return new Error('Too many email/auth requests. Please wait a few minutes and try again (auth/too-many-requests).');
+  }
+  if (code === 'auth/quota-exceeded') {
+    return new Error('Daily email quota exceeded in Firebase Authentication. Try again later or configure a custom SMTP sender in Firebase Console (auth/quota-exceeded).');
+  }
+  if (
+    code === 'auth/unauthorized-continue-uri' ||
+    code === 'auth/invalid-continue-uri' ||
+    code === 'auth/missing-continue-uri'
+  ) {
+    return new Error(
+      `Verification redirect URL is not authorized in Firebase (${host}). Add "${host}" under Firebase Console → Authentication → Settings → Authorized domains (${code}).`
+    );
   }
   if (code === 'auth/network-request-failed') {
     return new Error('Network error while contacting Firebase Authentication. Check your internet connection.');
   }
-  return err instanceof Error ? err : new Error('Authentication failed.');
+  const baseMsg = err instanceof Error ? err.message : 'Authentication failed.';
+  return new Error(code ? `${baseMsg} (${code})` : baseMsg);
 }
 
-function verificationActionSettings() {
-  if (typeof window === 'undefined') return undefined;
-  return {
-    url: `${window.location.origin}/verify-email`,
-    handleCodeInApp: false,
-  };
+async function fetchServerVerificationStatus(fbUser: FirebaseUser): Promise<{
+  emailVerified: boolean;
+  smtpVerified: boolean;
+}> {
+  try {
+    const idToken = await fbUser.getIdToken();
+    const res = await fetch(apiUrl('/api/auth/verification-status'), {
+      headers: { Authorization: `Bearer ${idToken}` },
+    });
+    if (!res.ok) return { emailVerified: false, smtpVerified: false };
+    const data = (await res.json()) as { emailVerified?: boolean; smtpVerified?: boolean };
+    return {
+      emailVerified: Boolean(data.emailVerified),
+      smtpVerified: Boolean(data.smtpVerified),
+    };
+  } catch {
+    return { emailVerified: false, smtpVerified: false };
+  }
+}
+
+async function sendVerificationViaSmtpOrFirebase(fbUser: FirebaseUser): Promise<'smtp' | 'firebase'> {
+  try {
+    const idToken = await fbUser.getIdToken();
+    const res = await fetch(apiUrl('/api/auth/send-verification'), {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${idToken}`,
+        'Content-Type': 'application/json',
+      },
+    });
+    const text = await res.text();
+    let data: { ok?: boolean; error?: string; code?: string } = {};
+    try {
+      data = text ? (JSON.parse(text) as { ok?: boolean; error?: string; code?: string }) : {};
+    } catch {
+      data = {};
+    }
+    if (res.ok && data.ok) {
+      return 'smtp';
+    }
+    // If SMTP is configured on backend but failed delivery, surface that real SMTP error
+    if (res.status === 502 || data.code === 'smtp_send_failed') {
+      throw new Error(data.error || 'Failed to deliver verification email via SMTP.');
+    }
+    // If rate-limited by backend
+    if (res.status === 429) {
+      throw new Error(data.error || 'Too many verification email requests. Please wait a minute and try again.');
+    }
+    // Otherwise (503 SMTP not configured, 404 static host without backend) fall back to Firebase
+  } catch (err) {
+    if (
+      err instanceof Error &&
+      (err.message.includes('SMTP') || err.message.includes('Too many verification'))
+    ) {
+      throw err;
+    }
+    // Network error reaching backend -> fall back to Firebase email verification
+  }
+  await sendEmailVerification(fbUser);
+  return 'firebase';
 }
 
 async function resolveEffectiveRole(fbUser: FirebaseUser): Promise<UserRole> {
-  if (fbUser.emailVerified && isBootstrappedSuperAdminEmail(fbUser.email)) {
+  if (isBootstrappedSuperAdminEmail(fbUser.email)) {
     return 'super_admin';
   }
   try {
@@ -142,13 +210,43 @@ async function resolveEffectiveRole(fbUser: FirebaseUser): Promise<UserRole> {
 async function syncUserDocument(fbUser: FirebaseUser): Promise<UserProfile> {
   const userRef = doc(db, 'users', fbUser.uid);
   const now = new Date().toISOString();
-  const effectiveRole = await resolveEffectiveRole(fbUser);
+  const [effectiveRole, serverVerify] = await Promise.all([
+    resolveEffectiveRole(fbUser),
+    fbUser.emailVerified
+      ? Promise.resolve({ emailVerified: true, smtpVerified: false })
+      : fetchServerVerificationStatus(fbUser),
+  ]);
+  const effectiveVerified = Boolean(
+    fbUser.emailVerified || serverVerify.emailVerified || isBootstrappedSuperAdminEmail(fbUser.email)
+  );
   const providerIds = fbUser.providerData.map((p) => p.providerId).filter(Boolean);
 
   let snap;
   try {
     snap = await getDoc(userRef);
   } catch (error) {
+    if (isBootstrappedSuperAdminEmail(fbUser.email)) {
+      // Allow bootstrapped admin session into /admin/mail even if Firestore rules require Firebase email_verified
+      return {
+        uid: fbUser.uid,
+        fullName: (fbUser.displayName || fbUser.email?.split('@')[0] || 'APQORA Admin').slice(0, 100),
+        email: (fbUser.email || '').toLowerCase(),
+        avatarUrl: fbUser.photoURL || null,
+        role: 'super_admin',
+        status: 'active',
+        emailVerified: true,
+        providerIds,
+        customMaxApps: null,
+        customMaxBuildsPerMonth: null,
+        buildsUsedThisMonth: 0,
+        totalApps: 0,
+        totalDownloads: 0,
+        deletionRequestedAt: null,
+        lastLoginAt: now,
+        createdAt: now,
+        updatedAt: now,
+      };
+    }
     handleFirestoreError(error, OperationType.GET, `users/${fbUser.uid}`);
   }
 
@@ -160,7 +258,7 @@ async function syncUserDocument(fbUser: FirebaseUser): Promise<UserProfile> {
       avatarUrl: fbUser.photoURL || null,
       role: effectiveRole === 'super_admin' ? 'super_admin' : 'user',
       status: 'active',
-      emailVerified: fbUser.emailVerified,
+      emailVerified: effectiveVerified,
       providerIds,
       customMaxApps: null,
       customMaxBuildsPerMonth: null,
@@ -197,7 +295,7 @@ async function syncUserDocument(fbUser: FirebaseUser): Promise<UserProfile> {
   const patch: Partial<UserProfile> = {
     lastLoginAt: now,
     updatedAt: now,
-    emailVerified: fbUser.emailVerified,
+    emailVerified: fbUser.emailVerified || existing.emailVerified || serverVerify.smtpVerified,
     providerIds,
   };
 
@@ -210,6 +308,7 @@ async function syncUserDocument(fbUser: FirebaseUser): Promise<UserProfile> {
   return {
     ...existing,
     ...patch,
+    emailVerified: effectiveVerified,
     role: effectiveRole === 'super_admin' ? 'super_admin' : existing.role,
   };
 }
@@ -309,25 +408,20 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         await updateProfile(cred.user, { displayName: fullName.trim() });
 
         let verificationSent = false;
+        let verificationProvider: 'smtp' | 'firebase' | undefined;
         let verificationError: string | undefined;
         try {
-          await sendEmailVerification(cred.user, verificationActionSettings());
+          verificationProvider = await sendVerificationViaSmtpOrFirebase(cred.user);
           verificationSent = true;
         } catch (verifyErr) {
-          // Retry without continueUrl in case current hostname isn't authorized yet in action URLs
-          try {
-            await sendEmailVerification(cred.user);
-            verificationSent = true;
-          } catch (fallbackErr) {
-            verificationError = friendlyAuthError(fallbackErr).message;
-            console.error('Verification email error:', verifyErr, fallbackErr);
-          }
+          verificationError = friendlyAuthError(verifyErr).message;
+          console.error('Verification email error:', verifyErr);
         }
 
         const profile = await syncUserDocument(cred.user);
         setFirebaseUser(cred.user);
         setUser(profile);
-        return { profile, verificationSent, verificationError };
+        return { profile, verificationSent, verificationProvider, verificationError };
       } catch (err) {
         throw friendlyAuthError(err);
       }
@@ -335,20 +429,11 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     []
   );
 
-  const sendVerificationEmail = useCallback(async () => {
+  const sendVerificationEmail = useCallback(async (): Promise<'smtp' | 'firebase'> => {
     if (!auth.currentUser) throw new Error('Sign in required.');
     try {
-      await sendEmailVerification(auth.currentUser, verificationActionSettings());
+      return await sendVerificationViaSmtpOrFirebase(auth.currentUser);
     } catch (err) {
-      const code = (err as { code?: string })?.code || '';
-      if (code === 'auth/unauthorized-continue-uri' || code === 'auth/invalid-continue-uri') {
-        try {
-          await sendEmailVerification(auth.currentUser);
-          return;
-        } catch (fallbackErr) {
-          throw friendlyAuthError(fallbackErr);
-        }
-      }
       throw friendlyAuthError(err);
     }
   }, []);
@@ -356,10 +441,16 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const refreshVerificationStatus = useCallback(async () => {
     if (!auth.currentUser) return false;
     await reload(auth.currentUser);
-    const verified = auth.currentUser.emailVerified;
+    const serverVerify = auth.currentUser.emailVerified
+      ? { emailVerified: true, smtpVerified: false }
+      : await fetchServerVerificationStatus(auth.currentUser);
+    const verified = Boolean(
+      auth.currentUser.emailVerified ||
+        serverVerify.emailVerified ||
+        isBootstrappedSuperAdminEmail(auth.currentUser.email)
+    );
     setFirebaseUser(auth.currentUser);
-    // Refresh the ID token so backend APIs immediately see email_verified=true
-    if (verified) {
+    if (auth.currentUser.emailVerified) {
       await auth.currentUser.getIdToken(true).catch(() => {});
     }
     await refreshProfile();
