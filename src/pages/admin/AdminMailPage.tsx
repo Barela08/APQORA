@@ -323,18 +323,27 @@ export const AdminMailPage: React.FC = () => {
               <div className="text-xs text-slate-500 dark:text-slate-400">SMTP Status</div>
               <div
                 className={`mt-1 text-sm font-display font-bold ${
-                  smtp?.configured
+                  smtpQ.isError
+                    ? 'text-red-700 dark:text-red-400'
+                    : smtp?.configured
                     ? 'text-emerald-700 dark:text-emerald-400'
                     : 'text-amber-700 dark:text-amber-400'
                 }`}
               >
                 {smtpQ.isLoading
                   ? 'Checking…'
+                  : smtpQ.isError
+                  ? 'API Error'
                   : smtp?.configured
                   ? `Active (${smtp.source === 'admin_panel' ? 'Admin' : 'Env'})`
                   : 'Not Configured'}
               </div>
-              {smtp?.host && (
+              {smtpQ.isError && (
+                <div className="text-[11px] text-red-600 dark:text-red-400 truncate max-w-[200px]">
+                  Backend unreachable
+                </div>
+              )}
+              {!smtpQ.isError && smtp?.host && (
                 <div className="font-mono text-[11px] text-slate-500 truncate max-w-[200px]">
                   {smtp.host}:{smtp.port}
                 </div>
@@ -422,6 +431,12 @@ export const AdminMailPage: React.FC = () => {
                 ))}
               </div>
 
+              {smtpQ.isError && (
+                <div className="rounded-lg border border-red-200 dark:border-red-900 bg-red-50 dark:bg-red-950/30 px-3.5 py-2.5 text-xs text-red-800 dark:text-red-300">
+                  Unable to load SMTP status from backend API:{' '}
+                  {smtpQ.error instanceof Error ? smtpQ.error.message : 'Server error'}. Check your latest Vercel deployment and function logs.
+                </div>
+              )}
               {smtpMsg && (
                 <div className="rounded-lg border border-emerald-200 dark:border-emerald-900 bg-emerald-50 dark:bg-emerald-950/30 px-3.5 py-2.5 text-xs text-emerald-800 dark:text-emerald-300">
                   {smtpMsg}
@@ -620,7 +635,7 @@ export const AdminMailPage: React.FC = () => {
                   <div>SMTP_SECURE=true</div>
                   <div>SMTP_USER=hackifypro@gmail.com</div>
                   <div>SMTP_PASS=your-16-char-app-password</div>
-                  <div>SMTP_FROM=&quot;APQORA &lt;hackifypro@gmail.com&gt;&quot;</div>
+                  <div>SMTP_FROM=&quot;HackifyPro Alert&quot; &lt;hackifypro@gmail.com&gt;</div>
                 </div>
                 <p className="text-[11px] leading-relaxed">
                   For Gmail, use a 16-character Google App Password (with 2-Step Verification enabled), and keep <span className="font-mono">SMTP_SECURE=true</span> for port 465 (or <span className="font-mono">false</span> for port 587). On Vercel serverless, Admin UI edits are stored temporarily and env vars are recommended for permanent persistence.

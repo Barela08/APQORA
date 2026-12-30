@@ -268,6 +268,33 @@ export async function dispatchToExternalWorker(
   if (!/^https?:\/\//.test(cleanUrl)) {
     throw new Error('APQORA_BUILD_WORKER_URL must start with https:// or http://.');
   }
+  try {
+    const workerHost = new URL(cleanUrl).hostname.toLowerCase();
+    const selfHosts = [
+      process.env.APP_URL,
+      process.env.VERCEL_URL ? `https://${process.env.VERCEL_URL}` : '',
+      process.env.VERCEL_PROJECT_PRODUCTION_URL
+        ? `https://${process.env.VERCEL_PROJECT_PRODUCTION_URL}`
+        : '',
+    ]
+      .filter(Boolean)
+      .map((u) => {
+        try {
+          return new URL(String(u)).hostname.toLowerCase();
+        } catch {
+          return '';
+        }
+      });
+    if (selfHosts.includes(workerHost)) {
+      throw new Error(
+        `APQORA_BUILD_WORKER_URL cannot point to the web app itself (${workerHost}). Deploy /worker/Dockerfile on a separate Linux host (Cloud Run, Railway, Fly.io, or VPS) with Android SDK & Gradle.`
+      );
+    }
+  } catch (err) {
+    if (err instanceof Error && err.message.includes('cannot point to the web app')) {
+      throw err;
+    }
+  }
 
   const project = await generateAndroidProjectZip(buildId, config);
   logs.push(...project.logs.filter((l) => l.stage !== 'worker'));

@@ -67,7 +67,35 @@ export async function probeEnvironment(): Promise<EnvironmentProbeResult> {
   const canSignReleaseApk = canCompileRealApk && hasKeystore && (keytool.found || apksigner.found);
 
   const externalWorkerUrl = (process.env.APQORA_BUILD_WORKER_URL || '').trim();
-  const externalWorkerConfigured = Boolean(externalWorkerUrl && /^https?:\/\//.test(externalWorkerUrl));
+  const isHttpWorker = Boolean(externalWorkerUrl && /^https?:\/\//.test(externalWorkerUrl));
+  let workerPointsToSelf = false;
+  if (isHttpWorker) {
+    try {
+      const workerHost = new URL(externalWorkerUrl).hostname.toLowerCase();
+      const selfHosts = new Set(
+        [
+          process.env.APP_URL,
+          process.env.VERCEL_URL ? `https://${process.env.VERCEL_URL}` : '',
+          process.env.VERCEL_PROJECT_PRODUCTION_URL
+            ? `https://${process.env.VERCEL_PROJECT_PRODUCTION_URL}`
+            : '',
+        ]
+          .filter(Boolean)
+          .map((raw) => {
+            try {
+              return new URL(String(raw)).hostname.toLowerCase();
+            } catch {
+              return '';
+            }
+          })
+          .filter(Boolean)
+      );
+      workerPointsToSelf = selfHosts.has(workerHost);
+    } catch {
+      workerPointsToSelf = false;
+    }
+  }
+  const externalWorkerConfigured = isHttpWorker && !workerPointsToSelf;
   const apkBuildReady = (canCompileRealApk && canSignReleaseApk) || externalWorkerConfigured;
 
   const projectId = getFirebaseProjectId();
@@ -124,7 +152,9 @@ export async function probeEnvironment(): Promise<EnvironmentProbeResult> {
       name: 'External Android Build Worker (Recommended)',
       category: 'build_worker',
       configured: externalWorkerConfigured,
-      detail: externalWorkerConfigured
+      detail: workerPointsToSelf
+        ? `Misconfigured: APQORA_BUILD_WORKER_URL (${externalWorkerUrl}) points to this web app itself. Deploy /worker/Dockerfile on a separate Linux host (Cloud Run, Railway, Fly.io, or VPS) with Android SDK & Gradle.`
+        : externalWorkerConfigured
         ? `Configured at ${externalWorkerUrl}. Real APK builds are dispatched over HTTP.`
         : 'APQORA_BUILD_WORKER_URL is not configured. Deploy the bundled /worker/Dockerfile container to compile signed APKs.',
       requiredEnvVars: ['APQORA_BUILD_WORKER_URL', 'APQORA_BUILD_WORKER_SECRET'],

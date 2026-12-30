@@ -310,6 +310,15 @@ export const AdminOverviewPage: React.FC = () => {
   return (
     <AdminLayout title="Platform Overview">
       <div className="space-y-6">
+        {(usersQ.isError || appsQ.isError || buildsQ.isError) && (
+          <div className="rounded-lg border border-red-200 dark:border-red-900 bg-red-50 dark:bg-red-950/30 px-4 py-3 text-xs text-red-800 dark:text-red-300">
+            Could not load some platform records from Firestore:{' '}
+            {((usersQ.error || appsQ.error || buildsQ.error) instanceof Error
+              ? (usersQ.error || appsQ.error || buildsQ.error as Error).message
+              : 'Database error')}
+            . Verify Firestore Security Rules and your authorized domain in Firebase Console.
+          </div>
+        )}
         <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
           {[
             ['Total Users', users.length],
@@ -346,7 +355,11 @@ export const AdminOverviewPage: React.FC = () => {
                 Build Worker &amp; Artifact Storage Health
               </h2>
               <p className="text-slate-600 dark:text-slate-400">
-                {envQ.data
+                {envQ.isError
+                  ? `Unable to reach backend API (/api/environment/status): ${
+                      envQ.error instanceof Error ? envQ.error.message : 'Server error'
+                    }.`
+                  : envQ.data
                   ? envQ.data.apkBuildReady
                     ? envQ.data.externalWorkerConfigured
                       ? 'External Android APK build worker connected and ready to compile signed APKs.'
