@@ -6,7 +6,9 @@ ENV GRADLE_VERSION=8.7
 ENV PATH="${PATH}:${ANDROID_SDK_ROOT}/cmdline-tools/latest/bin:${ANDROID_SDK_ROOT}/build-tools/34.0.0:${ANDROID_SDK_ROOT}/platform-tools:/opt/gradle/gradle-${GRADLE_VERSION}/bin"
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    curl unzip nodejs npm ca-certificates && \
+    curl unzip ca-certificates && \
+    curl -fsSL https://deb.nodesource.com/setup_20.x | bash - && \
+    apt-get install -y --no-install-recommends nodejs && \
     rm -rf /var/lib/apt/lists/*
 
 # Install Gradle
