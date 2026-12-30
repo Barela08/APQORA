@@ -66,6 +66,13 @@ const server = http.createServer(async (req, res) => {
     );
     const projectDir = dirs.length > 0 ? path.join(tmpDir, dirs[0]) : tmpDir;
 
+    const keystorePath = process.env.APQORA_KEYSTORE_PATH || '';
+    if (!keystorePath || !fs.existsSync(keystorePath)) {
+      throw new Error(
+        'Release keystore is not mounted on the build worker (APQORA_KEYSTORE_PATH missing or file not found).'
+      );
+    }
+
     await execFileAsync('gradle', ['assembleRelease', '--no-daemon'], {
       cwd: projectDir,
       timeout: 300_000,

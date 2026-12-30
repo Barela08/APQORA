@@ -723,6 +723,18 @@ export function createApiApp() {
     }
     try {
       const result = await generateAndroidProjectZip(`${parsed.data.buildId}-src`, parsed.data.config);
+      if (req.query.download === '1') {
+        const fullPath = resolveSafeChildPath(ARTIFACTS_DIR, result.relativePath);
+        if (!fullPath || !fs.existsSync(fullPath)) {
+          return res.status(500).json({ error: 'Generated source archive could not be read.' });
+        }
+        res.setHeader('Content-Type', 'application/zip');
+        res.setHeader('Content-Disposition', `attachment; filename="${result.filename.replace(/"/g, '')}"`);
+        res.setHeader('X-Content-Type-Options', 'nosniff');
+        res.setHeader('X-APQORA-SHA256', result.sha256Checksum);
+        return res.sendFile(fullPath);
+      }
+
       const token = crypto.randomBytes(20).toString('base64url');
       const index = loadSourceExports();
       index[token] = {

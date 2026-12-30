@@ -217,23 +217,35 @@ export const BuildDetailPage: React.FC = () => {
     try {
       const appRecord = await getApplication(build.appId);
       if (!appRecord) throw new Error('Parent application not found.');
-      const res = await apiFetch<{
-        sourceExportToken: string;
-        sourceExportUrl: string;
-        filename: string;
-      }>('/api/builds/export-source', {
+
+      const { auth } = await import('../../lib/firebase');
+      const token = await auth.currentUser?.getIdToken();
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      if (token) headers.Authorization = `Bearer ${token}`;
+
+      const res = await fetch(apiUrl('/api/builds/export-source?download=1'), {
         method: 'POST',
+        headers,
         body: JSON.stringify({ buildId: build.id, config: appRecord.config }),
       });
-      await updateDoc(doc(db, 'builds', build.id), {
-        sourceExportToken: res.sourceExportToken,
-        sourceExportUrl: res.sourceExportUrl,
-      }).catch(() => {});
-      await queryClient.invalidateQueries({ queryKey: ['build', build.id] });
+      if (!res.ok) {
+        const errJson = (await res.json().catch(() => ({}))) as { error?: string };
+        throw new Error(errJson.error || `Source export failed (${res.status}).`);
+      }
+
+      const disposition = res.headers.get('Content-Disposition') || '';
+      const nameMatch = disposition.match(/filename="?([^"]+)"?/i);
+      const filename = nameMatch?.[1] || `${build.packageName}-android-project.zip`;
+
+      const blob = await res.blob();
+      const objectUrl = URL.createObjectURL(blob);
       const a = document.createElement('a');
-      a.href = res.sourceExportUrl;
-      a.download = res.filename;
+      a.href = objectUrl;
+      a.download = filename;
+      document.body.appendChild(a);
       a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(objectUrl), 5000);
     } catch (err) {
       setExportError(err instanceof Error ? err.message : 'Developer source export failed.');
     } finally {
@@ -457,22 +469,34 @@ export const BuildDetailPage: React.FC = () => {
                     ? 'No Signed APK Produced — Worker Required'
                     : 'APK Build Failed — Worker Configuration Required'}
                 </h2>
-                <p className="text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
+                <p className="text-sm text-slate-600 dark:text-slate-300 leading-relaxed break-words">
                   {build.errorMessage ||
                     'An Android SDK/Gradle build worker with a release signing keystore is required to compile genuine signed APKs. APQORA never generates fake APKs or renames ZIP files to .apk.'}
                 </p>
               </div>
             </div>
 
-            <div className="rounded-lg bg-slate-50 dark:bg-[#0B1117] border border-slate-200 dark:border-slate-800 p-4 text-xs text-slate-600 dark:text-slate-300 space-y-1.5">
-              <div className="font-semibold text-slate-900 dark:text-white">
-                How to enable direct signed APK builds:
+            <div className="rounded-lg bg-slate-50 dark:bg-[#0B1117] border border-slate-200 dark:border-slate-800 p-4 text-xs text-slate-600 dark:text-slate-300 space-y-3">
+              <div className="space-y-1.5">
+                <div className="font-semibold text-slate-900 dark:text-white">
+                  Option 1 — Free APK Build via GitHub Actions (No Server Required):
+                </div>
+                <ol className="list-decimal pl-5 space-y-1">
+                  <li>Click <strong>Export Source ZIP</strong> below (contains your complete Kotlin/Gradle project + <span className="font-mono">.github/workflows/build-apk.yml</span>).</li>
+                  <li>Extract and push the folder to a GitHub repository.</li>
+                  <li>Open the repo&apos;s <strong>Actions</strong> tab to download your compiled installable <span className="font-mono">.apk</span> artifact (add <span className="font-mono">APQORA_KEYSTORE_BASE64</span> secret for release signing).</li>
+                </ol>
               </div>
-              <ol className="list-decimal pl-5 space-y-1">
-                <li>Deploy the bundled <span className="font-mono">/worker/Dockerfile</span> container with OpenJDK 17, Gradle 8.7, Android SDK 34, and your release keystore.</li>
-                <li>Set <span className="font-mono">APQORA_BUILD_WORKER_URL</span> and <span className="font-mono">APQORA_BUILD_WORKER_SECRET</span> on the APQORA backend.</li>
-                <li>Click <strong>Retry APK Build</strong> below once the worker is online.</li>
-              </ol>
+              <div className="border-t border-slate-200 dark:border-slate-800 pt-3 space-y-1.5">
+                <div className="font-semibold text-slate-900 dark:text-white">
+                  Option 2 — Direct In-App Signed APK Builds:
+                </div>
+                <ol className="list-decimal pl-5 space-y-1">
+                  <li>Deploy the bundled <span className="font-mono">/worker/Dockerfile</span> container on Cloud Run, Railway, Fly.io, or a VPS with OpenJDK 17, Gradle 8.7, Android SDK 34, and your release keystore.</li>
+                  <li>Set <span className="font-mono">APQORA_BUILD_WORKER_URL</span> and <span className="font-mono">APQORA_BUILD_WORKER_SECRET</span> on the APQORA backend.</li>
+                  <li>Click <strong>Retry APK Build</strong> below once the worker is online.</li>
+                </ol>
+              </div>
             </div>
 
             <div className="flex flex-wrap items-center gap-3">
@@ -485,6 +509,15 @@ export const BuildDetailPage: React.FC = () => {
                 {retrying ? <Loader2 className="w-4 h-4 animate-spin" /> : <RotateCcw className="w-4 h-4" />}
                 <span>Retry APK Build</span>
               </button>
+              <button
+                type="button"
+                disabled={exportingSource}
+                onClick={handleDeveloperSourceExport}
+                className="inline-flex items-center gap-2 px-4 py-2.5 rounded-lg border border-emerald-600/50 text-emerald-700 dark:text-emerald-400 hover:bg-emerald-50 dark:hover:bg-emerald-950/30 disabled:opacity-60 text-sm font-semibold cursor-pointer"
+              >
+                {exportingSource ? <Loader2 className="w-4 h-4 animate-spin" /> : <Code2 className="w-4 h-4" />}
+                <span>Export Source ZIP (Not an APK)</span>
+              </button>
               <Link
                 to={`/dashboard/apps/${build.appId}`}
                 className="inline-flex items-center gap-2 px-4 py-2.5 rounded-lg border border-slate-300 dark:border-slate-700 text-sm font-semibold hover:bg-slate-50 dark:hover:bg-slate-800"
@@ -495,10 +528,10 @@ export const BuildDetailPage: React.FC = () => {
               <button
                 type="button"
                 onClick={() => setShowDevExport((v) => !v)}
-                className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-500 hover:text-slate-800 dark:hover:text-slate-200 cursor-pointer ml-auto"
+                className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-500 hover:text-slate-800 dark:hover:text-slate-200 cursor-pointer sm:ml-auto"
               >
                 <Code2 className="w-3.5 h-3.5" />
-                <span>{showDevExport ? 'Hide Developer Export' : 'Developer Option'}</span>
+                <span>{showDevExport ? 'Hide Export Info' : 'About Source ZIP'}</span>
               </button>
             </div>
 
@@ -533,26 +566,33 @@ export const BuildDetailPage: React.FC = () => {
               Build Logs ({build.logs?.length || 0})
             </h2>
           </div>
-          <div className="bg-slate-950 text-slate-200 font-mono text-xs p-4 space-y-1.5 max-h-96 overflow-y-auto">
+          <div className="bg-slate-950 text-slate-200 font-mono text-xs p-4 space-y-2.5 sm:space-y-1.5 max-h-96 overflow-y-auto overflow-x-hidden">
             {build.logs && build.logs.length > 0 ? (
               build.logs.map((entry, idx) => (
-                <div key={idx} className="flex gap-3">
-                  <span className="text-slate-500 shrink-0 tabular-nums">
-                    {entry.timestamp.slice(11, 19)}
+                <div
+                  key={idx}
+                  className="flex flex-col sm:flex-row sm:items-start gap-1 sm:gap-3 border-b border-slate-800/70 sm:border-0 pb-2 sm:pb-0 last:border-0 last:pb-0"
+                >
+                  <div className="flex items-center gap-2.5 shrink-0">
+                    <span className="text-slate-500 tabular-nums">
+                      {entry.timestamp.slice(11, 19)}
+                    </span>
+                    <span
+                      className={`uppercase w-11 ${
+                        entry.level === 'error'
+                          ? 'text-red-400'
+                          : entry.level === 'warn'
+                          ? 'text-amber-400'
+                          : 'text-emerald-400'
+                      }`}
+                    >
+                      {entry.level}
+                    </span>
+                    <span className="text-cyan-400">[{entry.stage}]</span>
+                  </div>
+                  <span className="break-words min-w-0 leading-relaxed text-slate-200">
+                    {entry.message}
                   </span>
-                  <span
-                    className={`shrink-0 uppercase w-11 ${
-                      entry.level === 'error'
-                        ? 'text-red-400'
-                        : entry.level === 'warn'
-                        ? 'text-amber-400'
-                        : 'text-emerald-400'
-                    }`}
-                  >
-                    {entry.level}
-                  </span>
-                  <span className="text-cyan-400 shrink-0">[{entry.stage}]</span>
-                  <span className="break-all">{entry.message}</span>
                 </div>
               ))
             ) : (

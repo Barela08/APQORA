@@ -815,7 +815,7 @@ dependencies {
 </vector>
 `,
     'app/src/main/assets/offline.html': buildOfflineHtml(config),
-    '.github/workflows/build-apk.yml': `name: Build Signed Android APK
+    '.github/workflows/build-apk.yml': `name: Build Android APK
 on:
   workflow_dispatch:
   push:
@@ -833,18 +833,24 @@ jobs:
       - uses: gradle/actions/setup-gradle@v3
         with:
           gradle-version: '8.7'
-      - name: Build release APK
+      - name: Build Android APK (release-signed if keystore secret set, else installable debug-signed)
         env:
-          APQORA_KEYSTORE_PATH: \${{ secrets.APQORA_KEYSTORE_PATH }}
+          APQORA_KEYSTORE_BASE64: \${{ secrets.APQORA_KEYSTORE_BASE64 }}
           APQORA_KEYSTORE_PASSWORD: \${{ secrets.APQORA_KEYSTORE_PASSWORD }}
           APQORA_KEY_ALIAS: \${{ secrets.APQORA_KEY_ALIAS }}
           APQORA_KEY_PASSWORD: \${{ secrets.APQORA_KEY_PASSWORD }}
-        run: gradle assembleRelease
+        run: |
+          if [ -n "$APQORA_KEYSTORE_BASE64" ]; then
+            echo "$APQORA_KEYSTORE_BASE64" | base64 -d > /tmp/apqora-release.jks
+            APQORA_KEYSTORE_PATH=/tmp/apqora-release.jks gradle assembleRelease --no-daemon
+          else
+            gradle assembleDebug --no-daemon
+          fi
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: ${rootName}-release-apk
-          path: app/build/outputs/apk/release/*.apk
+          name: ${rootName}-apk
+          path: app/build/outputs/apk/**/*.apk
 `,
     'BUILD_INSTRUCTIONS.md': `# ${config.appName} — Android Kotlin Project
 
