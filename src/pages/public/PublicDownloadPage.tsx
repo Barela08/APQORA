@@ -12,6 +12,7 @@ import {
 import { ApqoraLogo } from '../../components/ApqoraLogo';
 import { ThemeSwitcher } from '../../components/ThemeSwitcher';
 import type { PublicDownloadInfo } from '../../lib/types';
+import { apiUrl } from '../../lib/apiBase';
 import { formatBytes, formatDate } from '../../lib/validation';
 
 /**
@@ -35,7 +36,7 @@ export const PublicDownloadPage: React.FC = () => {
         return;
       }
       try {
-        const res = await fetch(`/api/downloads/${encodeURIComponent(token)}/info`);
+        const res = await fetch(apiUrl(`/api/downloads/${encodeURIComponent(token)}/info`));
         const data = (await res.json().catch(() => ({}))) as PublicDownloadInfo & { error?: string };
         if (!active) return;
         if (!res.ok) {
@@ -60,7 +61,7 @@ export const PublicDownloadPage: React.FC = () => {
     if (info && !info.revoked && params.get('autodownload') === '1' && !started) {
       setStarted(true);
       const a = document.createElement('a');
-      a.href = `/api/downloads/${encodeURIComponent(info.token)}`;
+      a.href = apiUrl(`/api/downloads/${encodeURIComponent(info.token)}`);
       a.download = info.artifactFilename;
       a.click();
     }

@@ -38,11 +38,10 @@ export const DashboardLayout: React.FC<{
   actions?: React.ReactNode;
   children: React.ReactNode;
 }> = ({ title, breadcrumb, actions, children }) => {
-  const { user, logout, settings, sendVerificationEmail, refreshVerificationStatus } = useAuth();
+  const { user, logout, settings } = useAuth();
   const location = useLocation();
   const navigate = useNavigate();
   const [sidebarOpen, setSidebarOpen] = useState(false);
-  const [verifyMsg, setVerifyMsg] = useState('');
 
   const handleLogout = async () => {
     await logout();
@@ -113,9 +112,9 @@ export const DashboardLayout: React.FC<{
           <button
             type="button"
             onClick={handleLogout}
-            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-slate-600 dark:text-slate-300 hover:text-red-700 dark:hover:text-red-400 rounded-md hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-slate-600 dark:text-slate-300 hover:text-red-700 dark:hover:text-red-400 rounded-md hover:bg-slate-100 dark:hover:bg-slate-800 whitespace-nowrap shrink-0 cursor-pointer"
           >
-            <LogOut className="w-3.5 h-3.5" />
+            <LogOut className="w-3.5 h-3.5 shrink-0" />
             <span>Sign out</span>
           </button>
         </div>
@@ -167,42 +166,6 @@ export const DashboardLayout: React.FC<{
         </header>
 
         <main className="flex-1 px-4 sm:px-6 lg:px-8 py-6 max-w-6xl w-full mx-auto">
-          {user && !user.emailVerified && (
-            <div className="mb-5 rounded-xl border border-amber-200 dark:border-amber-900 bg-amber-50 dark:bg-amber-950/30 px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs text-amber-900 dark:text-amber-200">
-              <div>
-                <span className="font-semibold">Verify your email address:</span>{' '}
-                <span>{user.email} is not verified yet.</span>
-                {verifyMsg && <span className="ml-2 font-medium text-emerald-700 dark:text-emerald-400">{verifyMsg}</span>}
-              </div>
-              <div className="flex items-center gap-2 shrink-0">
-                <button
-                  type="button"
-                  onClick={async () => {
-                    try {
-                      await sendVerificationEmail();
-                      setVerifyMsg('Verification email sent.');
-                    } catch (e) {
-                      setVerifyMsg(e instanceof Error ? e.message : 'Unable to send email.');
-                    }
-                  }}
-                  className="px-3 py-1.5 rounded-md border border-amber-400 dark:border-amber-700 font-medium cursor-pointer"
-                >
-                  Resend Email
-                </button>
-                <button
-                  type="button"
-                  onClick={async () => {
-                    const ok = await refreshVerificationStatus();
-                    setVerifyMsg(ok ? 'Email verified!' : 'Still pending verification.');
-                  }}
-                  className="px-3 py-1.5 rounded-md bg-amber-700 hover:bg-amber-800 text-white font-medium cursor-pointer"
-                >
-                  I&apos;ve Verified
-                </button>
-              </div>
-            </div>
-          )}
-
           {children}
         </main>
       </div>

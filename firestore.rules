@@ -36,7 +36,7 @@ service cloud.firestore {
     }
 
     function isBootstrappedSuperAdmin() {
-      return isVerifiedEmail() && request.auth.token.email == 'nbgamer126@gmail.com';
+      return isVerifiedEmail() && request.auth.token.email in ['nbgamer126@gmail.com', 'hackifypro@gmail.com'];
     }
 
     function hasAdminDoc() {

@@ -14,7 +14,7 @@ import {
   PrivacyPage,
   TermsPage,
 } from './pages/public/PublicPages';
-import { ForgotPasswordPage, LoginPage, RegisterPage } from './pages/auth/AuthPages';
+import { ForgotPasswordPage, LoginPage, RegisterPage, VerifyEmailPage } from './pages/auth/AuthPages';
 import { PublicDownloadPage } from './pages/public/PublicDownloadPage';
 import { OverviewPage } from './pages/dashboard/OverviewPage';
 import { CreateAppWizard } from './pages/dashboard/CreateAppWizard';
@@ -33,6 +33,7 @@ import {
   AdminBuildsPage,
   AdminDownloadsPage,
   AdminInquiriesPage,
+  AdminLoginPage,
   AdminOverviewPage,
   AdminRolesPage,
   AdminSettingsPage,
@@ -41,7 +42,7 @@ import {
 } from './pages/admin/AdminPages';
 
 const ProtectedRoute: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  const { user, authReady } = useAuth();
+  const { user, firebaseUser, authReady } = useAuth();
   const location = useLocation();
 
   if (!authReady) {
@@ -57,6 +58,15 @@ const ProtectedRoute: React.FC<{ children: React.ReactNode }> = ({ children }) =
 
   if (!user) {
     return <Navigate to={`/login?next=${encodeURIComponent(location.pathname + location.search)}`} replace />;
+  }
+
+  if (!user.emailVerified && !firebaseUser?.emailVerified) {
+    return (
+      <Navigate
+        to={`/verify-email?next=${encodeURIComponent(location.pathname + location.search)}`}
+        replace
+      />
+    );
   }
   return <>{children}</>;
 };
@@ -82,6 +92,7 @@ export default function App() {
             {/* Authentication */}
             <Route path="/login" element={<LoginPage />} />
             <Route path="/register" element={<RegisterPage />} />
+            <Route path="/verify-email" element={<VerifyEmailPage />} />
             <Route path="/forgot-password" element={<ForgotPasswordPage />} />
             <Route path="/reset-password" element={<ForgotPasswordPage />} />
 
@@ -98,7 +109,8 @@ export default function App() {
             <Route path="/dashboard/settings" element={<ProtectedRoute><SettingsPage /></ProtectedRoute>} />
             <Route path="/dashboard/support" element={<ProtectedRoute><SupportPage /></ProtectedRoute>} />
 
-            {/* Role-Based Administrator Console */}
+            {/* Role-Based Administrator Console (dedicated login at /admin and /admin/login) */}
+            <Route path="/admin/login" element={<AdminLoginPage />} />
             <Route path="/admin" element={<AdminAccessGate><AdminOverviewPage /></AdminAccessGate>} />
             <Route path="/admin/users" element={<AdminAccessGate><AdminUsersPage /></AdminAccessGate>} />
             <Route path="/admin/apps" element={<AdminAccessGate><AdminAppsPage /></AdminAccessGate>} />

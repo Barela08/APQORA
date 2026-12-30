@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, Navigate, useNavigate } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   deleteDoc,
@@ -25,10 +25,14 @@ import {
   Download,
   QrCode,
   Link2,
+  LogOut,
 } from 'lucide-react';
 import { AdminLayout } from '../../components/AdminLayout';
+import { ApqoraLogo } from '../../components/ApqoraLogo';
+import { ThemeSwitcher } from '../../components/ThemeSwitcher';
 import { BuildStatusText } from '../../components/StatusText';
 import { useAuth } from '../../components/AuthContext';
+import { apiUrl } from '../../lib/apiBase';
 import { db } from '../../lib/firebase';
 import {
   adminAddUserNote,
@@ -66,13 +70,203 @@ import {
 } from '../../lib/validation';
 
 // ---------------------------------------------------------------------------
-// RBAC Access Gate (Zero legacy claim passwords)
+// Dedicated Administrator Login (separate URL: /admin & /admin/login)
+// Real Firebase Authentication only — zero hardcoded passwords.
+// ---------------------------------------------------------------------------
+export const AdminLoginPage: React.FC = () => {
+  const { user, authReady, loginWithEmail, signInWithGoogle, settings, logout } = useAuth();
+  const navigate = useNavigate();
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
+  const [submitting, setSubmitting] = useState(false);
+  const [googleLoading, setGoogleLoading] = useState(false);
+  const [errorMsg, setErrorMsg] = useState('');
+
+  if (!authReady) {
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-slate-50 dark:bg-[#0B1117]">
+        <div className="inline-flex items-center gap-2.5 text-sm text-slate-600 dark:text-slate-300">
+          <Loader2 className="w-4 h-4 animate-spin text-emerald-600" />
+          <span>Verifying administrator session…</span>
+        </div>
+      </div>
+    );
+  }
+
+  if (user && isAnyAdminRole(user.role)) {
+    return <Navigate to="/admin" replace />;
+  }
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setErrorMsg('');
+    if (!email.trim() || !password) {
+      setErrorMsg('Enter your administrator email and password.');
+      return;
+    }
+    setSubmitting(true);
+    try {
+      const profile = await loginWithEmail(email.trim(), password);
+      if (!profile.emailVerified) {
+        await logout();
+        setErrorMsg('Please verify your administrator email address before accessing /admin.');
+        return;
+      }
+      if (!isAnyAdminRole(profile.role)) {
+        await logout();
+        setErrorMsg(`Access denied: ${profile.email} does not have administrator privileges.`);
+        return;
+      }
+      navigate('/admin', { replace: true });
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Administrator sign-in failed.');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleGoogle = async () => {
+    setErrorMsg('');
+    setGoogleLoading(true);
+    try {
+      const profile = await signInWithGoogle();
+      if (!profile) return;
+      if (!isAnyAdminRole(profile.role)) {
+        await logout();
+        setErrorMsg(`Access denied: ${profile.email} does not have administrator privileges.`);
+        return;
+      }
+      navigate('/admin', { replace: true });
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Google sign-in failed.');
+    } finally {
+      setGoogleLoading(false);
+    }
+  };
+
+  return (
+    <div className="min-h-screen flex flex-col bg-slate-50 dark:bg-[#0B1117] text-slate-900 dark:text-slate-100">
+      <header className="h-16 px-4 sm:px-6 flex items-center justify-between border-b border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0F172A]">
+        <Link to="/" className="whitespace-nowrap shrink-0">
+          <ApqoraLogo variant="horizontal" size="sm" />
+        </Link>
+        <ThemeSwitcher compact />
+      </header>
+
+      <main className="flex-1 flex items-center justify-center px-4 py-12">
+        <div className="max-w-md w-full rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0F172A] p-7 sm:p-8 space-y-6">
+          <div className="text-center space-y-2">
+            <div className="w-12 h-12 rounded-xl bg-emerald-50 dark:bg-emerald-950/60 flex items-center justify-center mx-auto">
+              <ShieldCheck className="w-6 h-6 text-emerald-700 dark:text-emerald-400" />
+            </div>
+            <h1 className="text-xl font-display font-bold text-slate-900 dark:text-white">
+              Admin Console Sign In
+            </h1>
+            <p className="text-xs text-slate-500 dark:text-slate-400">
+              Restricted portal · {settings.platformName} ({settings.companyName})
+            </p>
+          </div>
+
+          {user && !isAnyAdminRole(user.role) && (
+            <div className="rounded-lg border border-amber-200 dark:border-amber-900 bg-amber-50 dark:bg-amber-950/30 px-3.5 py-2.5 text-xs text-amber-900 dark:text-amber-200 flex items-center justify-between gap-2">
+              <span className="truncate">Signed in as {user.email} (not admin)</span>
+              <button
+                type="button"
+                onClick={() => void logout()}
+                className="font-semibold underline whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                Sign out
+              </button>
+            </div>
+          )}
+
+          {errorMsg && (
+            <div className="rounded-lg border border-red-200 dark:border-red-900 bg-red-50 dark:bg-red-950/30 px-3.5 py-2.5 text-xs text-red-800 dark:text-red-300">
+              {errorMsg}
+            </div>
+          )}
+
+          <form onSubmit={handleSubmit} className="space-y-4">
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                Administrator Email
+              </label>
+              <input
+                type="email"
+                autoComplete="email"
+                value={email}
+                onChange={(e) => setEmail(e.target.value)}
+                placeholder="admin@hackifypro.com"
+                className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#0B1117] px-3.5 py-2.5 text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-emerald-600"
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                Password
+              </label>
+              <input
+                type="password"
+                autoComplete="current-password"
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                placeholder="••••••••"
+                className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#0B1117] px-3.5 py-2.5 text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-emerald-600"
+              />
+            </div>
+
+            <button
+              type="submit"
+              disabled={submitting || googleLoading}
+              className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg bg-emerald-700 hover:bg-emerald-800 disabled:opacity-60 text-white text-sm font-semibold cursor-pointer"
+            >
+              {submitting && <Loader2 className="w-4 h-4 animate-spin" />}
+              <span>Sign In to Admin Console</span>
+            </button>
+          </form>
+
+          {settings.googleOAuthEnabled && (
+            <>
+              <div className="flex items-center gap-3 text-xs text-slate-400">
+                <div className="h-px flex-1 bg-slate-200 dark:bg-slate-800" />
+                <span>or</span>
+                <div className="h-px flex-1 bg-slate-200 dark:bg-slate-800" />
+              </div>
+
+              <button
+                type="button"
+                disabled={googleLoading || submitting}
+                onClick={handleGoogle}
+                className="w-full inline-flex items-center justify-center gap-2.5 px-4 py-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#0B1117] hover:bg-slate-50 dark:hover:bg-slate-800 text-sm font-semibold text-slate-800 dark:text-slate-100 cursor-pointer disabled:opacity-60"
+              >
+                {googleLoading && <Loader2 className="w-4 h-4 animate-spin" />}
+                <span>Continue with Authorized Google Account</span>
+              </button>
+            </>
+          )}
+
+          <div className="pt-2 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between text-xs text-slate-500">
+            <Link to="/" className="hover:text-slate-900 dark:hover:text-white">
+              ← Return Home
+            </Link>
+            <Link to="/forgot-password" className="text-emerald-700 dark:text-emerald-400 hover:underline">
+              Reset password
+            </Link>
+          </div>
+        </div>
+      </main>
+    </div>
+  );
+};
+
+// ---------------------------------------------------------------------------
+// RBAC Access Gate (renders dedicated AdminLoginPage directly on /admin)
 // ---------------------------------------------------------------------------
 export const AdminAccessGate: React.FC<{
   requireSuperAdmin?: boolean;
   children: React.ReactNode;
 }> = ({ requireSuperAdmin = false, children }) => {
-  const { user, authReady } = useAuth();
+  const { user, firebaseUser, authReady, logout } = useAuth();
 
   if (!authReady) {
     return (
@@ -86,35 +280,11 @@ export const AdminAccessGate: React.FC<{
   }
 
   if (!user) {
-    return (
-      <div className="min-h-screen flex items-center justify-center bg-slate-50 dark:bg-[#0B1117] px-4">
-        <div className="max-w-md w-full rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0F172A] p-8 text-center space-y-5">
-          <ShieldCheck className="w-10 h-10 text-emerald-600 mx-auto" />
-          <div className="space-y-2">
-            <h1 className="text-xl font-display font-bold text-slate-900 dark:text-white">
-              Administrator Sign-In Required
-            </h1>
-            <p className="text-sm text-slate-600 dark:text-slate-400">
-              Sign in with your authorized APQORA administrator account (Google Sign-In or Email/Password).
-            </p>
-          </div>
-          <div className="flex flex-col sm:flex-row gap-2 justify-center">
-            <Link
-              to="/login?next=/admin"
-              className="px-5 py-2.5 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white text-sm font-semibold"
-            >
-              Sign In
-            </Link>
-            <Link
-              to="/"
-              className="px-5 py-2.5 rounded-lg border border-slate-300 dark:border-slate-700 text-sm font-semibold text-slate-700 dark:text-slate-200"
-            >
-              Return Home
-            </Link>
-          </div>
-        </div>
-      </div>
-    );
+    return <AdminLoginPage />;
+  }
+
+  if (!user.emailVerified && !firebaseUser?.emailVerified) {
+    return <Navigate to="/verify-email?next=/admin" replace />;
   }
 
   if (!isAnyAdminRole(user.role) || (requireSuperAdmin && user.role !== 'super_admin')) {
@@ -131,18 +301,20 @@ export const AdminAccessGate: React.FC<{
               ? 'This section requires Super Admin privileges.'
               : 'You do not have administrator permissions for the APQORA console.'}
           </p>
-          <div className="flex justify-center gap-3 pt-1">
+          <div className="flex flex-wrap justify-center gap-2.5 pt-1">
+            <button
+              type="button"
+              onClick={() => void logout()}
+              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-semibold cursor-pointer"
+            >
+              <LogOut className="w-3.5 h-3.5" />
+              <span>Sign In as Admin</span>
+            </button>
             <Link
               to="/dashboard"
-              className="px-4 py-2 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-semibold"
-            >
-              Go to Dashboard
-            </Link>
-            <Link
-              to="/"
               className="px-4 py-2 rounded-lg border border-slate-300 dark:border-slate-700 text-xs font-semibold"
             >
-              Home
+              User Dashboard
             </Link>
           </div>
         </div>
@@ -1009,7 +1181,7 @@ export const AdminBuildsPage: React.FC = () => {
     try {
       const { auth } = await import('../../lib/firebase');
       const idToken = await auth.currentUser?.getIdToken();
-      const response = await fetch('/api/build', {
+      const response = await fetch(apiUrl('/api/build'), {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',

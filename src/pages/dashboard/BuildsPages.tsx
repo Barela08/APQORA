@@ -21,6 +21,7 @@ import {
 import { DashboardLayout } from '../../components/DashboardLayout';
 import { BuildStatusText } from '../../components/StatusText';
 import { useAuth } from '../../components/AuthContext';
+import { apiUrl } from '../../lib/apiBase';
 import { db } from '../../lib/firebase';
 import {
   getApplication,
@@ -186,7 +187,7 @@ export const BuildDetailPage: React.FC = () => {
       const headers: Record<string, string> = { 'Content-Type': 'application/json' };
       if (token) headers.Authorization = `Bearer ${token}`;
 
-      const res = await fetch('/api/build', {
+      const res = await fetch(apiUrl('/api/build'), {
         method: 'POST',
         headers,
         body: JSON.stringify({

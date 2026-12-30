@@ -61,7 +61,7 @@ export const AdminLayout: React.FC<{
 
   const handleLogout = async () => {
     await logout();
-    navigate('/');
+    navigate('/admin/login', { replace: true });
   };
 
   const navContent = (
@@ -135,9 +135,9 @@ export const AdminLayout: React.FC<{
           <button
             type="button"
             onClick={handleLogout}
-            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-slate-600 dark:text-slate-300 hover:text-red-700 dark:hover:text-red-400 rounded-md hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-slate-600 dark:text-slate-300 hover:text-red-700 dark:hover:text-red-400 rounded-md hover:bg-slate-100 dark:hover:bg-slate-800 whitespace-nowrap shrink-0 cursor-pointer"
           >
-            <LogOut className="w-3.5 h-3.5" />
+            <LogOut className="w-3.5 h-3.5 shrink-0" />
             <span>Sign out</span>
           </button>
         </div>

@@ -14,6 +14,7 @@ import {
 } from 'lucide-react';
 import { DashboardLayout } from '../../components/DashboardLayout';
 import { useAuth } from '../../components/AuthContext';
+import { apiUrl } from '../../lib/apiBase';
 import {
   PERMISSION_CATALOG,
   type AppConfig,
@@ -275,7 +276,7 @@ export const CreateAppWizard: React.FC = () => {
 
       const { auth } = await import('../../lib/firebase');
       const idToken = await auth.currentUser?.getIdToken();
-      const response = await fetch('/api/build', {
+      const response = await fetch(apiUrl('/api/build'), {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',

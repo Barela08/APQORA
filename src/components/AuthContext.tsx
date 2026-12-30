@@ -2,22 +2,25 @@ import React, { createContext, useCallback, useContext, useEffect, useState } fr
 import {
   confirmPasswordReset,
   createUserWithEmailAndPassword,
+  getRedirectResult,
   onAuthStateChanged,
   reload,
   sendEmailVerification,
   sendPasswordResetEmail,
   signInWithEmailAndPassword,
   signInWithPopup,
+  signInWithRedirect,
   signOut,
   updatePassword,
   updateProfile,
   type User as FirebaseUser,
 } from 'firebase/auth';
 import { doc, getDoc, setDoc, updateDoc } from 'firebase/firestore';
+import { apiUrl } from '../lib/apiBase';
 import { auth, db, googleProvider, handleFirestoreError, OperationType } from '../lib/firebase';
 import {
-  BOOTSTRAPPED_SUPER_ADMIN_EMAIL,
   DEFAULT_PLATFORM_SETTINGS,
+  isBootstrappedSuperAdminEmail,
   type AdminRoleRecord,
   type PlatformSettings,
   type UserProfile,
@@ -35,15 +38,21 @@ export interface LimitSummary {
   remainingBuilds: number;
 }
 
+export interface RegisterResult {
+  profile: UserProfile;
+  verificationSent: boolean;
+  verificationError?: string;
+}
+
 interface AuthContextValue {
   firebaseUser: FirebaseUser | null;
   user: UserProfile | null;
   settings: PlatformSettings;
   limits: LimitSummary;
   authReady: boolean;
-  signInWithGoogle: () => Promise<UserProfile>;
+  signInWithGoogle: () => Promise<UserProfile | null>;
   loginWithEmail: (email: string, password: string) => Promise<UserProfile>;
-  registerWithEmail: (fullName: string, email: string, password: string) => Promise<UserProfile>;
+  registerWithEmail: (fullName: string, email: string, password: string) => Promise<RegisterResult>;
   sendVerificationEmail: () => Promise<void>;
   refreshVerificationStatus: () => Promise<boolean>;
   requestPasswordReset: (email: string) => Promise<void>;
@@ -61,15 +70,26 @@ const AuthContext = createContext<AuthContextValue | null>(null);
 
 function friendlyAuthError(err: unknown): Error {
   const code = (err as { code?: string })?.code || '';
-  if (code === 'auth/popup-closed-by-user') {
+  const host = typeof window !== 'undefined' ? window.location.hostname : 'this domain';
+  if (code === 'auth/unauthorized-domain') {
+    return new Error(
+      `This domain (${host}) is not authorized for Firebase sign-in. Add "${host}" in Firebase Console → Authentication → Settings → Authorized domains.`
+    );
+  }
+  if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
     return new Error('Google sign-in popup was closed before finishing.');
   }
   if (code === 'auth/popup-blocked') {
     return new Error('Popup was blocked by your browser. Please allow popups and try again.');
   }
-  if (code === 'auth/operation-not-allowed') {
+  if (code === 'auth/operation-not-allowed' || code === 'auth/configuration-not-found') {
     return new Error(
-      'This sign-in provider is not enabled yet in Firebase Console (Authentication → Sign-in method). Google Sign-In is ready once enabled.'
+      'Google Sign-In is not enabled in Firebase Console (Authentication → Sign-in method → Google → Enable).'
+    );
+  }
+  if (code === 'auth/account-exists-with-different-credential') {
+    return new Error(
+      'An account already exists with this email using Email/Password. Please sign in with your password instead.'
     );
   }
   if (code === 'auth/email-already-in-use') {
@@ -87,14 +107,22 @@ function friendlyAuthError(err: unknown): Error {
   if (code === 'auth/too-many-requests') {
     return new Error('Too many attempts. Please wait a moment and try again.');
   }
+  if (code === 'auth/network-request-failed') {
+    return new Error('Network error while contacting Firebase Authentication. Check your internet connection.');
+  }
   return err instanceof Error ? err : new Error('Authentication failed.');
 }
 
+function verificationActionSettings() {
+  if (typeof window === 'undefined') return undefined;
+  return {
+    url: `${window.location.origin}/verify-email`,
+    handleCodeInApp: false,
+  };
+}
+
 async function resolveEffectiveRole(fbUser: FirebaseUser): Promise<UserRole> {
-  if (
-    fbUser.emailVerified &&
-    fbUser.email?.toLowerCase() === BOOTSTRAPPED_SUPER_ADMIN_EMAIL.toLowerCase()
-  ) {
+  if (fbUser.emailVerified && isBootstrappedSuperAdminEmail(fbUser.email)) {
     return 'super_admin';
   }
   try {
@@ -202,6 +230,18 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   }, [refreshSettings]);
 
   useEffect(() => {
+    getRedirectResult(auth)
+      .then(async (result) => {
+        if (result?.user) {
+          const profile = await syncUserDocument(result.user);
+          setFirebaseUser(result.user);
+          setUser(profile);
+        }
+      })
+      .catch((err) => {
+        console.error('Google redirect sign-in error:', friendlyAuthError(err).message);
+      });
+
     const unsubscribe = onAuthStateChanged(auth, async (fbUser) => {
       setFirebaseUser(fbUser);
       if (!fbUser) {
@@ -229,7 +269,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     setUser(profile);
   }, []);
 
-  const signInWithGoogle = useCallback(async () => {
+  const signInWithGoogle = useCallback(async (): Promise<UserProfile | null> => {
     try {
       const cred = await signInWithPopup(auth, googleProvider);
       const profile = await syncUserDocument(cred.user);
@@ -237,6 +277,11 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       setUser(profile);
       return profile;
     } catch (err) {
+      const code = (err as { code?: string })?.code || '';
+      if (code === 'auth/popup-blocked' || code === 'auth/operation-not-supported-in-this-environment') {
+        await signInWithRedirect(auth, googleProvider);
+        return null;
+      }
       throw friendlyAuthError(err);
     }
   }, []);
@@ -253,29 +298,57 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
   }, []);
 
-  const registerWithEmail = useCallback(async (fullName: string, email: string, password: string) => {
-    try {
-      const currentSettings = await fetchPlatformSettings();
-      if (!currentSettings.allowNewRegistrations) {
-        throw new Error('New account registrations are currently paused by the administrator.');
+  const registerWithEmail = useCallback(
+    async (fullName: string, email: string, password: string): Promise<RegisterResult> => {
+      try {
+        const currentSettings = await fetchPlatformSettings();
+        if (!currentSettings.allowNewRegistrations) {
+          throw new Error('New account registrations are currently paused by the administrator.');
+        }
+        const cred = await createUserWithEmailAndPassword(auth, email.trim(), password);
+        await updateProfile(cred.user, { displayName: fullName.trim() });
+
+        let verificationSent = false;
+        let verificationError: string | undefined;
+        try {
+          await sendEmailVerification(cred.user, verificationActionSettings());
+          verificationSent = true;
+        } catch (verifyErr) {
+          // Retry without continueUrl in case current hostname isn't authorized yet in action URLs
+          try {
+            await sendEmailVerification(cred.user);
+            verificationSent = true;
+          } catch (fallbackErr) {
+            verificationError = friendlyAuthError(fallbackErr).message;
+            console.error('Verification email error:', verifyErr, fallbackErr);
+          }
+        }
+
+        const profile = await syncUserDocument(cred.user);
+        setFirebaseUser(cred.user);
+        setUser(profile);
+        return { profile, verificationSent, verificationError };
+      } catch (err) {
+        throw friendlyAuthError(err);
       }
-      const cred = await createUserWithEmailAndPassword(auth, email.trim(), password);
-      await updateProfile(cred.user, { displayName: fullName.trim() });
-      await sendEmailVerification(cred.user).catch(() => {});
-      const profile = await syncUserDocument(cred.user);
-      setFirebaseUser(cred.user);
-      setUser(profile);
-      return profile;
-    } catch (err) {
-      throw friendlyAuthError(err);
-    }
-  }, []);
+    },
+    []
+  );
 
   const sendVerificationEmail = useCallback(async () => {
     if (!auth.currentUser) throw new Error('Sign in required.');
     try {
-      await sendEmailVerification(auth.currentUser);
+      await sendEmailVerification(auth.currentUser, verificationActionSettings());
     } catch (err) {
+      const code = (err as { code?: string })?.code || '';
+      if (code === 'auth/unauthorized-continue-uri' || code === 'auth/invalid-continue-uri') {
+        try {
+          await sendEmailVerification(auth.currentUser);
+          return;
+        } catch (fallbackErr) {
+          throw friendlyAuthError(fallbackErr);
+        }
+      }
       throw friendlyAuthError(err);
     }
   }, []);
@@ -285,6 +358,10 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     await reload(auth.currentUser);
     const verified = auth.currentUser.emailVerified;
     setFirebaseUser(auth.currentUser);
+    // Refresh the ID token so backend APIs immediately see email_verified=true
+    if (verified) {
+      await auth.currentUser.getIdToken(true).catch(() => {});
+    }
     await refreshProfile();
     return verified;
   }, [refreshProfile]);
@@ -382,15 +459,23 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       const idToken = await auth.currentUser.getIdToken();
       headers.set('Authorization', `Bearer ${idToken}`);
     }
-    const res = await fetch(url, { ...options, headers });
+    const targetUrl = apiUrl(url);
+    const res = await fetch(targetUrl, { ...options, headers });
     const text = await res.text();
     let data: Record<string, unknown> = {};
+    let isJson = false;
     try {
       data = text ? (JSON.parse(text) as Record<string, unknown>) : {};
+      isJson = true;
     } catch {
       data = {};
     }
     if (!res.ok) {
+      if (res.status === 404 && !isJson) {
+        throw new Error(
+          'Backend API server (/api/*) is not running on this host. If deployed on Vercel, deploy server.ts on a Node host (Cloud Run/Render/Railway) and set VITE_API_BASE_URL.'
+        );
+      }
       throw new Error(typeof data.error === 'string' ? data.error : `Request failed (${res.status})`);
     }
     return data as T;

@@ -15,6 +15,7 @@ import {
 import { DashboardLayout } from '../../components/DashboardLayout';
 import { BuildStatusText } from '../../components/StatusText';
 import { useAuth } from '../../components/AuthContext';
+import { apiUrl } from '../../lib/apiBase';
 import {
   createNotification,
   deleteApplication,
@@ -234,7 +235,7 @@ export const AppDetailsPage: React.FC = () => {
 
       const { auth } = await import('../../lib/firebase');
       const idToken = await auth.currentUser?.getIdToken();
-      const response = await fetch('/api/build', {
+      const response = await fetch(apiUrl('/api/build'), {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',

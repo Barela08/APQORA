@@ -443,3 +443,13 @@ export const PERMISSION_CATALOG: PermissionDefinition[] = [
 ];
 
 export const BOOTSTRAPPED_SUPER_ADMIN_EMAIL = 'nbgamer126@gmail.com';
+export const BOOTSTRAPPED_SUPER_ADMIN_EMAILS = [
+  'nbgamer126@gmail.com',
+  'hackifypro@gmail.com',
+] as const;
+
+export function isBootstrappedSuperAdminEmail(email?: string | null): boolean {
+  if (!email) return false;
+  const normalized = email.trim().toLowerCase();
+  return (BOOTSTRAPPED_SUPER_ADMIN_EMAILS as readonly string[]).includes(normalized);
+}

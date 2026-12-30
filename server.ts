@@ -31,7 +31,7 @@ import {
   isValidWebsiteUrl,
 } from './src/lib/validation';
 import {
-  BOOTSTRAPPED_SUPER_ADMIN_EMAIL,
+  isBootstrappedSuperAdminEmail,
   type AppConfig,
   type BuildLogEntry,
 } from './src/lib/types';
@@ -220,16 +220,22 @@ async function requireFirebaseAuth(req: Request, res: Response, next: NextFuncti
   next();
 }
 
+function requireVerifiedEmail(req: Request, res: Response, next: NextFunction) {
+  if (!req.firebaseUser?.emailVerified) {
+    return res.status(403).json({
+      error: 'Please verify your email address before analyzing websites or building apps.',
+    });
+  }
+  next();
+}
+
 async function requireAdminAuth(req: Request, res: Response, next: NextFunction) {
   await requireFirebaseAuth(req, res, async () => {
     const user = req.firebaseUser;
     if (!user) return res.status(401).json({ error: 'Unauthorized.' });
 
     // Verified bootstrapped super admin
-    if (
-      user.emailVerified &&
-      user.email?.toLowerCase() === BOOTSTRAPPED_SUPER_ADMIN_EMAIL.toLowerCase()
-    ) {
+    if (user.emailVerified && isBootstrappedSuperAdminEmail(user.email)) {
       return next();
     }
 
@@ -298,6 +304,25 @@ async function startServer() {
   app.set('trust proxy', 1);
   app.use(express.json({ limit: '2mb' }));
 
+  // Optional CORS for split frontend/backend hosting (e.g. Vercel frontend + Node backend)
+  const allowedOrigins = (process.env.ALLOWED_ORIGINS || '')
+    .split(',')
+    .map((o) => o.trim().replace(/\/+$/, ''))
+    .filter(Boolean);
+  if (allowedOrigins.length > 0) {
+    app.use('/api', (req, res, next) => {
+      const origin = String(req.headers.origin || '').replace(/\/+$/, '');
+      if (origin && allowedOrigins.includes(origin)) {
+        res.setHeader('Access-Control-Allow-Origin', origin);
+        res.setHeader('Vary', 'Origin');
+        res.setHeader('Access-Control-Allow-Methods', 'GET,POST,PUT,PATCH,DELETE,OPTIONS');
+        res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
+        if (req.method === 'OPTIONS') return res.status(204).end();
+      }
+      next();
+    });
+  }
+
   const analyzeLimiter = createRateLimiter(25, 60_000);
   const buildLimiter = createRateLimiter(15, 60_000);
   const publicDownloadLimiter = createRateLimiter(60, 60_000);
@@ -312,8 +337,8 @@ async function startServer() {
     });
   });
 
-  // Live SSRF-protected website analysis (requires verified Firebase ID token)
-  app.post('/api/analyze', requireFirebaseAuth, analyzeLimiter, async (req, res) => {
+  // Live SSRF-protected website analysis (requires verified Firebase ID token & email)
+  app.post('/api/analyze', requireFirebaseAuth, requireVerifiedEmail, analyzeLimiter, async (req, res) => {
     const schema = z.object({
       url: z.string().min(4).max(500),
       requireHttps: z.boolean().optional().default(true),
@@ -333,7 +358,7 @@ async function startServer() {
   });
 
   // Real signed APK build endpoint — NEVER fakes an APK or substitutes a ZIP as the APK result!
-  app.post('/api/build', requireFirebaseAuth, buildLimiter, async (req, res) => {
+  app.post('/api/build', requireFirebaseAuth, requireVerifiedEmail, buildLimiter, async (req, res) => {
     const bodySchema = z.object({
       appId: z.string().min(1).max(128).regex(/^[a-zA-Z0-9_-]+$/),
       config: appConfigSchema,
@@ -552,7 +577,7 @@ async function startServer() {
   });
 
   // Separate explicit developer export: Kotlin/Gradle source ZIP (distinct from APK downloads!)
-  app.post('/api/builds/export-source', requireFirebaseAuth, buildLimiter, async (req, res) => {
+  app.post('/api/builds/export-source', requireFirebaseAuth, requireVerifiedEmail, buildLimiter, async (req, res) => {
     const bodySchema = z.object({
       buildId: z.string().min(1).max(128).regex(/^[a-zA-Z0-9_-]+$/),
       config: appConfigSchema,
@@ -771,7 +796,7 @@ async function startServer() {
   });
 
   // Honest environment / worker probe (requires verified Firebase user)
-  app.get('/api/environment/status', requireFirebaseAuth, async (_req, res) => {
+  app.get('/api/environment/status', requireFirebaseAuth, requireVerifiedEmail, async (_req, res) => {
     const probe = await probeEnvironment();
     res.json(probe);
   });

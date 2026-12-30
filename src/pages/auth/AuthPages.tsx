@@ -1,9 +1,9 @@
-import React, { useState } from 'react';
-import { Link, useNavigate, useSearchParams } from 'react-router-dom';
+import React, { useEffect, useState } from 'react';
+import { Link, Navigate, useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { z } from 'zod';
-import { CheckCircle2, Loader2 } from 'lucide-react';
+import { CheckCircle2, Loader2, LogOut, MailCheck, RefreshCw } from 'lucide-react';
 import { PublicLayout } from '../../components/PublicLayout';
 import { ApqoraLogo } from '../../components/ApqoraLogo';
 import { useAuth } from '../../components/AuthContext';
@@ -85,8 +85,10 @@ export const LoginPage: React.FC = () => {
     setAuthError('');
     setGoogleLoading(true);
     try {
-      await signInWithGoogle();
-      navigate(nextPath, { replace: true });
+      const profile = await signInWithGoogle();
+      if (profile) {
+        navigate(profile.emailVerified ? nextPath : '/verify-email', { replace: true });
+      }
     } catch (err) {
       setAuthError(err instanceof Error ? err.message : 'Google sign-in failed.');
     } finally {
@@ -97,8 +99,12 @@ export const LoginPage: React.FC = () => {
   const onSubmit = async (values: z.infer<typeof loginSchema>) => {
     setAuthError('');
     try {
-      await loginWithEmail(values.email, values.password);
-      navigate(nextPath, { replace: true });
+      const profile = await loginWithEmail(values.email, values.password);
+      if (!profile.emailVerified) {
+        navigate(`/verify-email?next=${encodeURIComponent(nextPath)}`, { replace: true });
+      } else {
+        navigate(nextPath, { replace: true });
+      }
     } catch (err) {
       setAuthError(err instanceof Error ? err.message : 'Unable to sign in.');
     }
@@ -227,8 +233,10 @@ export const RegisterPage: React.FC = () => {
     setAuthError('');
     setGoogleLoading(true);
     try {
-      await signInWithGoogle();
-      navigate('/dashboard', { replace: true });
+      const profile = await signInWithGoogle();
+      if (profile) {
+        navigate(profile.emailVerified ? '/dashboard' : '/verify-email', { replace: true });
+      }
     } catch (err) {
       setAuthError(err instanceof Error ? err.message : 'Google sign-in failed.');
     } finally {
@@ -239,8 +247,18 @@ export const RegisterPage: React.FC = () => {
   const onSubmit = async (values: z.infer<typeof registerSchema>) => {
     setAuthError('');
     try {
-      await registerWithEmail(values.fullName, values.email, values.password);
-      navigate('/dashboard', { replace: true });
+      const result = await registerWithEmail(values.fullName, values.email, values.password);
+      if (result.profile.emailVerified) {
+        navigate('/dashboard', { replace: true });
+      } else {
+        navigate('/verify-email', {
+          replace: true,
+          state: {
+            emailJustSent: result.verificationSent,
+            verificationError: result.verificationError,
+          },
+        });
+      }
     } catch (err) {
       setAuthError(err instanceof Error ? err.message : 'Registration failed.');
     }
@@ -535,6 +553,189 @@ export const ForgotPasswordPage: React.FC = () => {
               Sign in
             </Link>
           </p>
+        </div>
+      </div>
+    </PublicLayout>
+  );
+};
+
+export const VerifyEmailPage: React.FC = () => {
+  const { user, firebaseUser, authReady, sendVerificationEmail, refreshVerificationStatus, logout } = useAuth();
+  const navigate = useNavigate();
+  const location = useLocation();
+  const [params] = useSearchParams();
+  const nextPath = safeNextPath(params.get('next'));
+  const navState = (location.state || {}) as { emailJustSent?: boolean; verificationError?: string };
+
+  const [statusMsg, setStatusMsg] = useState(
+    navState.emailJustSent
+      ? 'Verification email sent! Open your inbox (and spam folder) and click the verification link.'
+      : ''
+  );
+  const [errorMsg, setErrorMsg] = useState(navState.verificationError || '');
+  const [sending, setSending] = useState(false);
+  const [checking, setChecking] = useState(false);
+  const [cooldown, setCooldown] = useState(navState.emailJustSent ? 45 : 0);
+
+  const isVerified = Boolean(firebaseUser?.emailVerified || user?.emailVerified);
+
+  useEffect(() => {
+    if (cooldown <= 0) return;
+    const t = setTimeout(() => setCooldown((c) => c - 1), 1000);
+    return () => clearTimeout(t);
+  }, [cooldown]);
+
+  // Automatically detect verification when user returns to this tab or clicks the email link
+  useEffect(() => {
+    if (!authReady || !user || isVerified) return;
+
+    const checkSilently = async () => {
+      try {
+        const ok = await refreshVerificationStatus();
+        if (ok) navigate(nextPath, { replace: true });
+      } catch {
+        // Ignore transient background refresh errors
+      }
+    };
+
+    const interval = setInterval(checkSilently, 6000);
+    const onFocus = () => {
+      void checkSilently();
+    };
+    window.addEventListener('focus', onFocus);
+    return () => {
+      clearInterval(interval);
+      window.removeEventListener('focus', onFocus);
+    };
+  }, [authReady, user, isVerified, refreshVerificationStatus, navigate, nextPath]);
+
+  if (!authReady) {
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-slate-50 dark:bg-[#0B1117]">
+        <div className="inline-flex items-center gap-2.5 text-sm text-slate-600 dark:text-slate-300">
+          <Loader2 className="w-4 h-4 animate-spin text-emerald-600" />
+          <span>Checking verification status…</span>
+        </div>
+      </div>
+    );
+  }
+
+  if (!user) {
+    return <Navigate to="/login" replace />;
+  }
+
+  if (isVerified) {
+    return <Navigate to={nextPath} replace />;
+  }
+
+  const handleResend = async () => {
+    if (cooldown > 0) return;
+    setSending(true);
+    setErrorMsg('');
+    setStatusMsg('');
+    try {
+      await sendVerificationEmail();
+      setStatusMsg('A fresh verification link has been sent. Please check Inbox and Spam/Junk.');
+      setCooldown(60);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Unable to send verification email.');
+    } finally {
+      setSending(false);
+    }
+  };
+
+  const handleCheckVerified = async () => {
+    setChecking(true);
+    setErrorMsg('');
+    try {
+      const ok = await refreshVerificationStatus();
+      if (ok) {
+        navigate(nextPath, { replace: true });
+      } else {
+        setStatusMsg('Not verified yet. Click the link in your email first, then press this button again.');
+      }
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Could not refresh verification status.');
+    } finally {
+      setChecking(false);
+    }
+  };
+
+  const handleLogout = async () => {
+    await logout();
+    navigate('/login', { replace: true });
+  };
+
+  return (
+    <PublicLayout>
+      <div className="max-w-md mx-auto px-4 py-16">
+        <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0F172A] p-7 sm:p-8 space-y-6 text-center">
+          <div className="w-14 h-14 rounded-2xl bg-emerald-50 dark:bg-emerald-950/60 flex items-center justify-center mx-auto">
+            <MailCheck className="w-7 h-7 text-emerald-700 dark:text-emerald-400" />
+          </div>
+
+          <div className="space-y-2">
+            <h1 className="text-xl font-display font-bold text-slate-900 dark:text-white">
+              Verify your email to continue
+            </h1>
+            <p className="text-sm text-slate-600 dark:text-slate-400 leading-relaxed">
+              We require email verification before opening the APQORA dashboard or creating any Android app. A verification link was sent to:
+            </p>
+            <p className="font-mono text-xs font-semibold text-slate-900 dark:text-white bg-slate-50 dark:bg-[#0B1117] border border-slate-200 dark:border-slate-800 rounded-lg px-3 py-2 break-all">
+              {user.email}
+            </p>
+          </div>
+
+          {statusMsg && (
+            <div className="rounded-lg border border-emerald-200 dark:border-emerald-900 bg-emerald-50 dark:bg-emerald-950/30 px-3.5 py-2.5 text-xs text-emerald-900 dark:text-emerald-200">
+              {statusMsg}
+            </div>
+          )}
+
+          {errorMsg && (
+            <div className="rounded-lg border border-red-200 dark:border-red-900 bg-red-50 dark:bg-red-950/30 px-3.5 py-2.5 text-xs text-red-800 dark:text-red-300">
+              {errorMsg}
+            </div>
+          )}
+
+          <div className="space-y-2.5">
+            <button
+              type="button"
+              disabled={checking}
+              onClick={handleCheckVerified}
+              className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg bg-emerald-700 hover:bg-emerald-800 disabled:opacity-60 text-white text-sm font-semibold cursor-pointer"
+            >
+              {checking ? <Loader2 className="w-4 h-4 animate-spin" /> : <RefreshCw className="w-4 h-4" />}
+              <span>I&apos;ve Verified — Open Dashboard</span>
+            </button>
+
+            <button
+              type="button"
+              disabled={sending || cooldown > 0}
+              onClick={handleResend}
+              className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg border border-slate-300 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-60 text-sm font-semibold text-slate-800 dark:text-slate-100 cursor-pointer"
+            >
+              {sending && <Loader2 className="w-4 h-4 animate-spin" />}
+              <span>
+                {cooldown > 0 ? `Resend Verification Email (${cooldown}s)` : 'Resend Verification Email'}
+              </span>
+            </button>
+          </div>
+
+          <p className="text-xs text-slate-500 dark:text-slate-400">
+            Didn&apos;t see it? Check your <strong>Spam / Junk</strong> or <strong>Promotions</strong> folder.
+          </p>
+
+          <div className="pt-2 border-t border-slate-100 dark:border-slate-800">
+            <button
+              type="button"
+              onClick={handleLogout}
+              className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-600 dark:text-slate-400 hover:text-red-700 dark:hover:text-red-400 cursor-pointer"
+            >
+              <LogOut className="w-3.5 h-3.5" />
+              <span>Sign out &amp; use a different email</span>
+            </button>
+          </div>
         </div>
       </div>
     </PublicLayout>
