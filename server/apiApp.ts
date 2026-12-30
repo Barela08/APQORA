@@ -16,6 +16,13 @@ import {
   dispatchToExternalWorker,
 } from './apkBuilder.js';
 import {
+  dispatchCircleCiBuild,
+  downloadCircleCiArtifactByJob,
+  getCircleCiConfig,
+  parseSignedCircleToken,
+  pollCircleCiBuild,
+} from './circleciBuilder.js';
+import {
   dispatchGitHubActionsBuild,
   downloadAndExtractGhArtifact,
   getGitHubActionsConfig,
@@ -532,11 +539,14 @@ export function createApiApp() {
     const probe = await probeEnvironment();
     const externalWorkerUrl = (process.env.APQORA_BUILD_WORKER_URL || '').trim();
     const externalWorkerSecret = (process.env.APQORA_BUILD_WORKER_SECRET || '').trim();
+    const cciConfig = getCircleCiConfig();
     const ghConfig = getGitHubActionsConfig();
 
-    if (!(probe.canCompileRealApk && probe.canSignReleaseApk) && !externalWorkerUrl && ghConfig) {
+    if (!(probe.canCompileRealApk && probe.canSignReleaseApk) && !externalWorkerUrl && (cciConfig || ghConfig)) {
       try {
-        const dispatch = await dispatchGitHubActionsBuild(buildId, config);
+        const dispatch = cciConfig
+          ? await dispatchCircleCiBuild(buildId, config)
+          : await dispatchGitHubActionsBuild(buildId, config);
         const queuedBuild = {
           id: buildId,
           appId: parsed.data.appId,
@@ -583,7 +593,7 @@ export function createApiApp() {
           },
         });
       } catch (err) {
-        const errorMessage = err instanceof Error ? err.message : 'GitHub Actions build dispatch failed.';
+        const errorMessage = err instanceof Error ? err.message : 'Cloud APK build dispatch failed.';
         const failedBuild = {
           id: buildId,
           appId: parsed.data.appId,
@@ -888,20 +898,24 @@ export function createApiApp() {
     res.sendFile(fullPath);
   });
 
-  // Poll GitHub Actions build status for a queued/building APK (requires Firebase Auth + verified email)
+  // Poll cloud build status for a queued/building APK (requires Firebase Auth + verified email)
   app.get('/api/builds/:buildId/status', requireFirebaseAuth, requireVerifiedEmail, async (req, res) => {
     const buildId = String(req.params.buildId || '').trim();
     if (!/^bld_[a-zA-Z0-9_-]{4,64}$/.test(buildId)) {
       return res.status(400).json({ error: 'Invalid build ID.' });
     }
-    if (!getGitHubActionsConfig()) {
+    const useCircle = Boolean(getCircleCiConfig());
+    const useGh = Boolean(getGitHubActionsConfig());
+    if (!useCircle && !useGh) {
       return res.status(503).json({
-        error: 'GitHub Actions cloud builder is not configured on this server.',
+        error: 'Cloud builder is not configured on this server.',
         status: 'unavailable',
       });
     }
     try {
-      const result = await pollGitHubActionsBuild(buildId);
+      const result = useCircle
+        ? await pollCircleCiBuild(buildId)
+        : await pollGitHubActionsBuild(buildId);
       if (result.status === 'completed' && result.artifact) {
         const { artifact } = result;
         const baseUrl = getBaseUrl(req);
@@ -976,6 +990,33 @@ export function createApiApp() {
     }
   });
 
+  // Helper to resolve stateless signed tokens (CircleCI cci_* or GitHub Actions gh_*) on cold serverless containers
+  async function resolveRemoteArtifactByToken(token: string) {
+    const cciCfg = getCircleCiConfig();
+    if (cciCfg) {
+      const jobNum = parseSignedCircleToken(token, cciCfg.token);
+      if (jobNum) {
+        return downloadCircleCiArtifactByJob(jobNum, cciCfg);
+      }
+    }
+    const ghCfg = getGitHubActionsConfig();
+    if (ghCfg) {
+      const artifactId = parseSignedGhToken(token, ghCfg.token);
+      if (artifactId) {
+        return downloadAndExtractGhArtifact(artifactId, ghCfg);
+      }
+    }
+    return null;
+  }
+
+  function isValidRemoteSignedToken(token: string): boolean {
+    const cciCfg = getCircleCiConfig();
+    if (cciCfg && parseSignedCircleToken(token, cciCfg.token)) return true;
+    const ghCfg = getGitHubActionsConfig();
+    if (ghCfg && parseSignedGhToken(token, ghCfg.token)) return true;
+    return false;
+  }
+
   // Public unauthenticated metadata endpoint for /download/:token
   app.get('/api/downloads/:token/info', publicDownloadLimiter, async (req, res) => {
     const token = String(req.params.token || '').trim();
@@ -1009,14 +1050,11 @@ export function createApiApp() {
       });
     }
 
-    // Stateless fallback for GitHub Actions APK artifacts across serverless cold starts
-    const ghCfg = getGitHubActionsConfig();
-    const artifactId = ghCfg ? parseSignedGhToken(token, ghCfg.token) : null;
-    if (!ghCfg || !artifactId) {
-      return res.status(404).json({ error: 'APK download link not found.' });
-    }
     try {
-      const extracted = await downloadAndExtractGhArtifact(artifactId, ghCfg);
+      const extracted = await resolveRemoteArtifactByToken(token);
+      if (!extracted) {
+        return res.status(404).json({ error: 'APK download link not found.' });
+      }
       return res.json({
         token,
         appName: extracted.metadata.appName,
@@ -1039,7 +1077,7 @@ export function createApiApp() {
         qrUrl: `${baseUrl}/api/downloads/${token}/qr`,
       });
     } catch {
-      return res.status(404).json({ error: 'APK artifact is no longer available or expired on GitHub Actions.' });
+      return res.status(404).json({ error: 'APK artifact is no longer available or expired.' });
     }
   });
 
@@ -1083,14 +1121,11 @@ export function createApiApp() {
       }
     }
 
-    // Stateless fallback for GitHub Actions APK artifacts across serverless cold starts
-    const ghCfg = getGitHubActionsConfig();
-    const artifactId = ghCfg ? parseSignedGhToken(token, ghCfg.token) : null;
-    if (!ghCfg || !artifactId) {
-      return res.status(404).json({ error: 'APK not found for this public link.' });
-    }
     try {
-      const extracted = await downloadAndExtractGhArtifact(artifactId, ghCfg);
+      const extracted = await resolveRemoteArtifactByToken(token);
+      if (!extracted) {
+        return res.status(404).json({ error: 'APK not found for this public link.' });
+      }
       res.setHeader('Content-Type', 'application/vnd.android.package-archive');
       res.setHeader(
         'Content-Disposition',
@@ -1113,9 +1148,8 @@ export function createApiApp() {
     }
     const index = loadArtifactIndex();
     const entry = index[token];
-    const ghCfg = getGitHubActionsConfig();
-    const isValidGhToken = Boolean(ghCfg && parseSignedGhToken(token, ghCfg.token));
-    if ((!entry || entry.artifactType !== 'signed_apk') && !isValidGhToken) {
+    const isRemoteValid = isValidRemoteSignedToken(token);
+    if ((!entry || entry.artifactType !== 'signed_apk') && !isRemoteValid) {
       return res.status(404).json({ error: 'APK download link not found.' });
     }
     if (entry?.revoked) {

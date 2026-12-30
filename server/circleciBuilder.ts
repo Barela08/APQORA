@@ -1,0 +1,593 @@
+import crypto from 'crypto';
+import fs from 'fs';
+import path from 'path';
+import type { AppConfig, BuildLogEntry } from '../src/lib/types.js';
+import { ARTIFACTS_DIR, DATA_DIR } from './store.js';
+import { resolveSafeChildPath } from './security.js';
+import { validateApkBuffer } from './apkBuilder.js';
+
+export interface CircleCiConfig {
+  token: string;
+  projectSlug: string; // e.g. gh/Barela08/APQORA or circleci/<org>/<proj>
+  branch: string;
+  definitionId: string | null;
+}
+
+export interface CircleCiArtifactMetadata {
+  buildId: string;
+  appName: string;
+  packageName: string;
+  versionName: string;
+  versionCode: number;
+  artifactFilename: string;
+  artifactSizeBytes: number;
+  sha256Checksum: string;
+  signingMode: 'release' | 'debug';
+  signerFingerprint: string | null;
+  completedAt: string;
+}
+
+export interface CircleCiPollResult {
+  status: 'queued' | 'building' | 'completed' | 'failed' | 'cancelled';
+  progress: number;
+  stageLabel: string;
+  logs: BuildLogEntry[];
+  errorMessage: string | null;
+  artifact?: {
+    jobNumber: number;
+    downloadToken: string;
+    relativePath: string;
+    filename: string;
+    sizeBytes: number;
+    sha256Checksum: string;
+    apkVerified: boolean;
+    signerFingerprint: string | null;
+    signingMode: 'release' | 'debug';
+    metadata: CircleCiArtifactMetadata;
+  };
+}
+
+interface BuildPipelineMapEntry {
+  pipelineId: string;
+  pipelineNumber?: number;
+  createdAt: string;
+}
+
+const PIPELINE_MAP_FILE = path.join(DATA_DIR, 'circleci-builds.json');
+const memPipelineMap = new Map<string, BuildPipelineMapEntry>();
+
+function logNow(level: BuildLogEntry['level'], stage: string, message: string): BuildLogEntry {
+  return { timestamp: new Date().toISOString(), level, stage, message };
+}
+
+function cleanEnv(val: string | undefined): string {
+  return (val || '').trim().replace(/^["']|["']$/g, '').trim();
+}
+
+const SLUG_REGEX = /^(gh|github|bb|bitbucket|circleci)\/[a-zA-Z0-9_.-]+\/[a-zA-Z0-9_.-]+$/;
+
+export function getCircleCiConfig(): CircleCiConfig | null {
+  const token = cleanEnv(process.env.APQORA_CIRCLECI_TOKEN);
+  if (!token) return null;
+
+  let projectSlug = cleanEnv(process.env.APQORA_CIRCLECI_PROJECT_SLUG);
+  if (!projectSlug) {
+    const ghRepo = cleanEnv(process.env.APQORA_GH_REPO);
+    if (/^[a-zA-Z0-9_.-]+\/[a-zA-Z0-9_.-]+$/.test(ghRepo)) {
+      projectSlug = `gh/${ghRepo}`;
+    }
+  }
+  if (!SLUG_REGEX.test(projectSlug)) return null;
+
+  const branch = cleanEnv(process.env.APQORA_CIRCLECI_BRANCH) || 'main';
+  const definitionId = cleanEnv(process.env.APQORA_CIRCLECI_DEFINITION_ID) || null;
+  return { token, projectSlug, branch, definitionId };
+}
+
+function cciHeaders(token: string): Record<string, string> {
+  return {
+    Authorization: `Bearer ${token}`,
+    'Circle-Token': token,
+    Accept: 'application/json',
+    'User-Agent': 'APQORA-Cloud-Builder',
+  };
+}
+
+function getTokenSigningKey(token: string): string {
+  const sessionSecret = cleanEnv(process.env.SESSION_SECRET);
+  if (sessionSecret.length >= 16) return sessionSecret;
+  return `apqora-cci:${token}`;
+}
+
+export function makeSignedCircleToken(jobNumber: number, token: string): string {
+  const idPart = String(jobNumber);
+  const sig = crypto
+    .createHmac('sha256', getTokenSigningKey(token))
+    .update(`cci_apk:${idPart}`)
+    .digest('base64url')
+    .slice(0, 20);
+  return `cci_${idPart}_${sig}`;
+}
+
+export function parseSignedCircleToken(rawToken: string, cciToken: string): number | null {
+  const match = /^cci_(\d{1,20})_([a-zA-Z0-9_-]{20})$/.exec(rawToken);
+  if (!match) return null;
+  const jobNum = Number(match[1]);
+  if (!Number.isSafeInteger(jobNum) || jobNum <= 0) return null;
+  const expected = makeSignedCircleToken(jobNum, cciToken);
+  const a = Buffer.from(rawToken);
+  const b = Buffer.from(expected);
+  if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return null;
+  return jobNum;
+}
+
+function savePipelineMapping(buildId: string, entry: BuildPipelineMapEntry): void {
+  memPipelineMap.set(buildId, entry);
+  try {
+    fs.mkdirSync(DATA_DIR, { recursive: true });
+    let disk: Record<string, BuildPipelineMapEntry> = {};
+    if (fs.existsSync(PIPELINE_MAP_FILE)) {
+      disk = JSON.parse(fs.readFileSync(PIPELINE_MAP_FILE, 'utf8')) as Record<string, BuildPipelineMapEntry>;
+    }
+    disk[buildId] = entry;
+    fs.writeFileSync(PIPELINE_MAP_FILE, JSON.stringify(disk, null, 2), 'utf8');
+  } catch {
+    // Non-fatal on ephemeral filesystems
+  }
+}
+
+function loadPipelineMapping(buildId: string): BuildPipelineMapEntry | null {
+  const mem = memPipelineMap.get(buildId);
+  if (mem) return mem;
+  try {
+    if (!fs.existsSync(PIPELINE_MAP_FILE)) return null;
+    const disk = JSON.parse(fs.readFileSync(PIPELINE_MAP_FILE, 'utf8')) as Record<string, BuildPipelineMapEntry>;
+    const entry = disk[buildId];
+    if (entry?.pipelineId) {
+      memPipelineMap.set(buildId, entry);
+      return entry;
+    }
+  } catch {
+    // ignore
+  }
+  return null;
+}
+
+export function prepareConfigBase64ForCircleCi(config: AppConfig): {
+  configB64: string;
+  iconOmitted: boolean;
+} {
+  let iconOmitted = false;
+  const compact: AppConfig = { ...config };
+  let json = JSON.stringify(compact);
+  if (json.length > 85_000) {
+    compact.iconDataUrl = null;
+    iconOmitted = true;
+    json = JSON.stringify(compact);
+  }
+  return {
+    configB64: Buffer.from(json, 'utf8').toString('base64'),
+    iconOmitted,
+  };
+}
+
+export async function dispatchCircleCiBuild(
+  buildId: string,
+  config: AppConfig
+): Promise<{ pipelineId: string; logs: BuildLogEntry[] }> {
+  const cfg = getCircleCiConfig();
+  if (!cfg) {
+    throw new Error('CircleCI builder is not configured. Set APQORA_CIRCLECI_TOKEN.');
+  }
+
+  const { configB64, iconOmitted } = prepareConfigBase64ForCircleCi(config);
+  const logs: BuildLogEntry[] = [
+    logNow('info', 'init', `Requested APK build for ${config.packageName} v${config.versionName} (${config.versionCode}).`),
+    logNow('info', 'worker', 'Starting fast cloud APK build…'),
+  ];
+  if (iconOmitted) {
+    logs.push(logNow('warn', 'branding', 'Uploaded icon exceeded size limit; using default launcher icon.'));
+  }
+
+  const useRunEndpoint = Boolean(cfg.definitionId) || cfg.projectSlug.startsWith('circleci/');
+  const triggerUrl = useRunEndpoint
+    ? `https://circleci.com/api/v2/project/${cfg.projectSlug}/pipeline/run`
+    : `https://circleci.com/api/v2/project/${cfg.projectSlug}/pipeline`;
+
+  const body: Record<string, unknown> = useRunEndpoint
+    ? {
+        ...(cfg.definitionId ? { definition_id: cfg.definitionId } : {}),
+        config: { branch: cfg.branch },
+        checkout: { branch: cfg.branch },
+        parameters: {
+          run_apk_build: true,
+          build_id: buildId,
+          config_b64: configB64,
+        },
+      }
+    : {
+        branch: cfg.branch,
+        parameters: {
+          run_apk_build: true,
+          build_id: buildId,
+          config_b64: configB64,
+        },
+      };
+
+  const res = await fetch(triggerUrl, {
+    method: 'POST',
+    headers: {
+      ...cciHeaders(cfg.token),
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify(body),
+  });
+
+  if (!res.ok) {
+    const errText = await res.text().catch(() => '');
+    throw new Error(`Cloud builder dispatch failed (HTTP ${res.status}): ${errText.slice(0, 220)}`);
+  }
+
+  const json = (await res.json()) as { id?: string; number?: number; created_at?: string };
+  if (!json.id) {
+    throw new Error('Cloud builder did not return a pipeline ID.');
+  }
+
+  savePipelineMapping(buildId, {
+    pipelineId: json.id,
+    pipelineNumber: json.number,
+    createdAt: json.created_at || new Date().toISOString(),
+  });
+
+  logs.push(logNow('info', 'queue', 'Build queued. Compiling your Android APK…'));
+  return { pipelineId: json.id, logs };
+}
+
+const CCI_STEP_PROGRESS: Array<{ match: RegExp; progress: number; label: string }> = [
+  { match: /checkout/i, progress: 18, label: 'Preparing build workspace…' },
+  { match: /validate build/i, progress: 22, label: 'Validating build configuration…' },
+  { match: /prepare build helpers|restore_cache/i, progress: 30, label: 'Preparing build engine…' },
+  { match: /ensure android sdk/i, progress: 42, label: 'Loading build tools…' },
+  { match: /generate android project/i, progress: 55, label: 'Generating Android project…' },
+  { match: /compile and sign apk/i, progress: 78, label: 'Compiling & signing APK…' },
+  { match: /save_cache|storing artifact|upload/i, progress: 94, label: 'Finalizing APK package…' },
+];
+
+export function computeCircleCiProgress(
+  steps: Array<{ name?: string; actions?: Array<{ status?: string }> }>,
+  elapsedMs: number
+): { progress: number; stageLabel: string } {
+  if (steps.length === 0) {
+    const secs = Math.max(0, Math.floor(elapsedMs / 1000));
+    const est = Math.min(88, 16 + Math.floor(secs * 0.6));
+    const label =
+      est < 35
+        ? 'Preparing build environment…'
+        : est < 55
+        ? 'Generating Android project…'
+        : 'Compiling & signing APK…';
+    return { progress: est, stageLabel: label };
+  }
+
+  let progress = 15;
+  let stageLabel = 'Preparing build environment…';
+  for (const s of steps) {
+    const name = String(s.name || '');
+    const rule = CCI_STEP_PROGRESS.find((r) => r.match.test(name));
+    if (!rule) continue;
+    const status = s.actions?.[0]?.status || '';
+    if (status === 'success' || status === 'running') {
+      if (rule.progress >= progress) {
+        progress = rule.progress;
+        stageLabel = rule.label;
+      }
+    }
+  }
+  return { progress: Math.min(97, Math.max(10, progress)), stageLabel };
+}
+
+interface ExtractedCciArtifact {
+  apkBuffer: Buffer;
+  filename: string;
+  sha256Checksum: string;
+  signerFingerprint: string | null;
+  signingMode: 'release' | 'debug';
+  metadata: CircleCiArtifactMetadata;
+}
+
+const cciArtifactCache = new Map<number, { cachedAt: number; data: ExtractedCciArtifact }>();
+
+export async function downloadCircleCiArtifactByJob(
+  jobNumber: number,
+  cfg?: CircleCiConfig | null
+): Promise<ExtractedCciArtifact> {
+  const activeCfg = cfg || getCircleCiConfig();
+  if (!activeCfg) throw new Error('Cloud builder is not configured on this server.');
+
+  const cached = cciArtifactCache.get(jobNumber);
+  if (cached && Date.now() - cached.cachedAt < 10 * 60_000) {
+    return cached.data;
+  }
+
+  const artUrl = `https://circleci.com/api/v2/project/${activeCfg.projectSlug}/job/${jobNumber}/artifacts`;
+  const artRes = await fetch(artUrl, { headers: cciHeaders(activeCfg.token) });
+  if (!artRes.ok) {
+    throw new Error(`Failed to list build artifacts (HTTP ${artRes.status}).`);
+  }
+  const artJson = (await artRes.json()) as {
+    items?: Array<{ path: string; url: string }>;
+  };
+  const items = artJson.items || [];
+  const apkItem = items.find((i) => i.path.toLowerCase().endsWith('.apk'));
+  if (!apkItem) {
+    throw new Error('Compiled APK artifact was not found.');
+  }
+
+  const apkRes = await fetch(apkItem.url, { headers: cciHeaders(activeCfg.token), redirect: 'follow' });
+  if (!apkRes.ok) {
+    throw new Error(`Failed to download APK artifact (HTTP ${apkRes.status}).`);
+  }
+  const apkBuffer = Buffer.from(await apkRes.arrayBuffer());
+  const validation = await validateApkBuffer(apkBuffer);
+  if (!validation.valid) {
+    throw new Error(`Compiled APK failed integrity verification: ${validation.reason || 'invalid APK'}`);
+  }
+
+  let metadata: CircleCiArtifactMetadata = {
+    buildId: 'unknown',
+    appName: 'Android App',
+    packageName: 'com.apqora.app',
+    versionName: '1.0.0',
+    versionCode: 1,
+    artifactFilename: path.basename(apkItem.path),
+    artifactSizeBytes: apkBuffer.byteLength,
+    sha256Checksum: validation.sha256Checksum,
+    signingMode: 'debug',
+    signerFingerprint: null,
+    completedAt: new Date().toISOString(),
+  };
+
+  const metaItem = items.find((i) => i.path.endsWith('metadata.json'));
+  if (metaItem) {
+    try {
+      const mRes = await fetch(metaItem.url, { headers: cciHeaders(activeCfg.token), redirect: 'follow' });
+      if (mRes.ok) {
+        const parsed = (await mRes.json()) as Partial<CircleCiArtifactMetadata>;
+        metadata = {
+          ...metadata,
+          ...parsed,
+          artifactFilename: parsed.artifactFilename || path.basename(apkItem.path),
+          artifactSizeBytes: apkBuffer.byteLength,
+          sha256Checksum: validation.sha256Checksum,
+          signingMode: parsed.signingMode === 'release' ? 'release' : 'debug',
+        };
+      }
+    } catch {
+      // keep safe defaults
+    }
+  }
+
+  const extracted: ExtractedCciArtifact = {
+    apkBuffer,
+    filename: metadata.artifactFilename,
+    sha256Checksum: validation.sha256Checksum,
+    signerFingerprint: metadata.signerFingerprint,
+    signingMode: metadata.signingMode,
+    metadata,
+  };
+
+  if (cciArtifactCache.size >= 8) {
+    const oldest = cciArtifactCache.keys().next().value;
+    if (oldest !== undefined) cciArtifactCache.delete(oldest);
+  }
+  cciArtifactCache.set(jobNumber, { cachedAt: Date.now(), data: extracted });
+  return extracted;
+}
+
+async function resolvePipelineId(buildId: string, cfg: CircleCiConfig): Promise<string | null> {
+  const known = loadPipelineMapping(buildId);
+  if (known) return known.pipelineId;
+
+  // Cold-start fallback: inspect recent pipelines for our build artifact or matching trigger param
+  const listUrl = `https://circleci.com/api/v2/project/${cfg.projectSlug}/pipeline?branch=${encodeURIComponent(cfg.branch)}`;
+  const res = await fetch(listUrl, { headers: cciHeaders(cfg.token) });
+  if (!res.ok) return null;
+  const json = (await res.json()) as {
+    items?: Array<{ id: string; created_at: string; trigger_parameters?: Record<string, unknown> }>;
+  };
+  for (const p of (json.items || []).slice(0, 12)) {
+    if (p.trigger_parameters?.build_id === buildId) {
+      savePipelineMapping(buildId, { pipelineId: p.id, createdAt: p.created_at });
+      return p.id;
+    }
+    try {
+      const wfRes = await fetch(`https://circleci.com/api/v2/pipeline/${p.id}/workflow`, {
+        headers: cciHeaders(cfg.token),
+      });
+      if (!wfRes.ok) continue;
+      const wfJson = (await wfRes.json()) as { items?: Array<{ id: string; name: string }> };
+      const wf = (wfJson.items || []).find((w) => w.name === 'apqora-apk-build');
+      if (!wf) continue;
+      const jobRes = await fetch(`https://circleci.com/api/v2/workflow/${wf.id}/job`, {
+        headers: cciHeaders(cfg.token),
+      });
+      if (!jobRes.ok) continue;
+      const jobJson = (await jobRes.json()) as { items?: Array<{ job_number?: number }> };
+      const jobNum = jobJson.items?.[0]?.job_number;
+      if (!jobNum) continue;
+      const artRes = await fetch(`https://circleci.com/api/v2/project/${cfg.projectSlug}/job/${jobNum}/artifacts`, {
+        headers: cciHeaders(cfg.token),
+      });
+      if (!artRes.ok) continue;
+      const artJson = (await artRes.json()) as { items?: Array<{ path: string }> };
+      if ((artJson.items || []).some((a) => a.path.includes(`/${buildId}/`))) {
+        savePipelineMapping(buildId, { pipelineId: p.id, createdAt: p.created_at });
+        return p.id;
+      }
+    } catch {
+      // continue checking next pipeline
+    }
+  }
+  return null;
+}
+
+export async function pollCircleCiBuild(buildId: string): Promise<CircleCiPollResult> {
+  const cfg = getCircleCiConfig();
+  if (!cfg) {
+    return {
+      status: 'failed',
+      progress: 0,
+      stageLabel: 'Build service unavailable',
+      logs: [logNow('error', 'worker', 'Cloud build service is not configured.')],
+      errorMessage: 'Cloud build service is not configured.',
+    };
+  }
+
+  const pipelineId = await resolvePipelineId(buildId, cfg);
+  if (!pipelineId) {
+    return {
+      status: 'queued',
+      progress: 8,
+      stageLabel: 'Initializing build…',
+      logs: [logNow('info', 'queue', 'Initializing build…')],
+      errorMessage: null,
+    };
+  }
+
+  const wfRes = await fetch(`https://circleci.com/api/v2/pipeline/${pipelineId}/workflow`, {
+    headers: cciHeaders(cfg.token),
+  });
+  if (!wfRes.ok) {
+    throw new Error(`Unable to check build progress (HTTP ${wfRes.status}).`);
+  }
+  const wfJson = (await wfRes.json()) as {
+    items?: Array<{ id: string; name: string; status: string; created_at: string }>;
+  };
+  const wf = (wfJson.items || [])[0];
+  if (!wf) {
+    return {
+      status: 'queued',
+      progress: 10,
+      stageLabel: 'Preparing build environment…',
+      logs: [logNow('info', 'queue', 'Preparing build environment…')],
+      errorMessage: null,
+    };
+  }
+
+  const jobRes = await fetch(`https://circleci.com/api/v2/workflow/${wf.id}/job`, {
+    headers: cciHeaders(cfg.token),
+  });
+  if (!jobRes.ok) {
+    throw new Error(`Unable to check build status (HTTP ${jobRes.status}).`);
+  }
+  const jobJson = (await jobRes.json()) as {
+    items?: Array<{ job_number?: number; status: string; started_at?: string }>;
+  };
+  const job = (jobJson.items || [])[0];
+  if (!job || !job.job_number) {
+    return {
+      status: 'queued',
+      progress: 12,
+      stageLabel: 'Preparing build environment…',
+      logs: [logNow('info', 'queue', 'Preparing build environment…')],
+      errorMessage: null,
+    };
+  }
+
+  const st = String(job.status || '').toLowerCase();
+  if (st === 'queued' || st === 'blocked' || st === 'not_run') {
+    return {
+      status: 'queued',
+      progress: 12,
+      stageLabel: 'Preparing build environment…',
+      logs: [logNow('info', 'queue', 'Preparing build environment…')],
+      errorMessage: null,
+    };
+  }
+
+  if (st === 'running') {
+    const startedMs = job.started_at ? Date.parse(job.started_at) : Date.now();
+    let steps: Array<{ name?: string; actions?: Array<{ status?: string }> }> = [];
+    try {
+      const v1Res = await fetch(`https://circleci.com/api/v1.1/project/${cfg.projectSlug}/${job.job_number}`, {
+        headers: cciHeaders(cfg.token),
+      });
+      if (v1Res.ok) {
+        const v1Json = (await v1Res.json()) as {
+          steps?: Array<{ name?: string; actions?: Array<{ status?: string }> }>;
+        };
+        steps = v1Json.steps || [];
+      }
+    } catch {
+      // fall back to smooth time estimate
+    }
+    const { progress, stageLabel } = computeCircleCiProgress(steps, Date.now() - startedMs);
+    return {
+      status: 'building',
+      progress,
+      stageLabel,
+      logs: [logNow('info', 'build', `${stageLabel} (${progress}%)`)],
+      errorMessage: null,
+    };
+  }
+
+  if (st === 'canceled' || st === 'cancelled') {
+    return {
+      status: 'cancelled',
+      progress: 0,
+      stageLabel: 'Build cancelled',
+      logs: [logNow('warn', 'build', 'Build was cancelled.')],
+      errorMessage: 'Build was cancelled.',
+    };
+  }
+
+  if (st !== 'success') {
+    return {
+      status: 'failed',
+      progress: 0,
+      stageLabel: 'Build failed',
+      logs: [logNow('error', 'build', 'APK compilation failed. Please retry the build.')],
+      errorMessage: 'APK compilation failed. Please retry the build.',
+    };
+  }
+
+  const extracted = await downloadCircleCiArtifactByJob(job.job_number, cfg);
+  const safeFilename = path.basename(extracted.filename).replace(/[^a-zA-Z0-9._-]/g, '_');
+  const relativePath = path.join(buildId, safeFilename);
+  const destPath = resolveSafeChildPath(ARTIFACTS_DIR, relativePath);
+  if (destPath) {
+    try {
+      fs.mkdirSync(path.dirname(destPath), { recursive: true });
+      fs.writeFileSync(destPath, extracted.apkBuffer);
+    } catch {
+      // Ephemeral filesystem still serves via stateless cci_* signed token
+    }
+  }
+
+  const downloadToken = makeSignedCircleToken(job.job_number, cfg.token);
+  const signingLabel = extracted.signingMode === 'release' ? 'release-signed' : 'debug-signed (installable)';
+
+  return {
+    status: 'completed',
+    progress: 100,
+    stageLabel: 'APK ready!',
+    logs: [
+      logNow('info', 'validation', `Verified genuine ${signingLabel} APK.`),
+      logNow('info', 'artifact', `Ready: ${safeFilename} (${extracted.apkBuffer.byteLength} bytes).`),
+      logNow('info', 'checksum', `SHA-256: ${extracted.sha256Checksum}`),
+    ],
+    errorMessage: null,
+    artifact: {
+      jobNumber: job.job_number,
+      downloadToken,
+      relativePath,
+      filename: safeFilename,
+      sizeBytes: extracted.apkBuffer.byteLength,
+      sha256Checksum: extracted.sha256Checksum,
+      apkVerified: true,
+      signerFingerprint: extracted.signerFingerprint,
+      signingMode: extracted.signingMode,
+      metadata: extracted.metadata,
+    },
+  };
+}

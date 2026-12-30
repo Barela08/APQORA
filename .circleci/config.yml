@@ -1,0 +1,192 @@
+version: 2.1
+
+parameters:
+  run_apk_build:
+    type: boolean
+    default: false
+  build_id:
+    type: string
+    default: ""
+  config_b64:
+    type: string
+    default: ""
+
+jobs:
+  compile-apk:
+    docker:
+      - image: cimg/android:2024.11.1-node
+    resource_class: medium
+    environment:
+      GRADLE_USER_HOME: /home/circleci/.gradle
+      APQORA_DATA_DIR: /tmp/apqora-ci-data
+    steps:
+      - checkout
+
+      - run:
+          name: Validate build request
+          environment:
+            BUILD_ID: "<< pipeline.parameters.build_id >>"
+          command: |
+            set -euo pipefail
+            if [[ ! "$BUILD_ID" =~ ^bld_[a-zA-Z0-9_-]{4,64}$ ]]; then
+              echo "Invalid build_id format."
+              exit 1
+            fi
+
+      - restore_cache:
+          keys:
+            - apqora-gen-deps-v1
+
+      - run:
+          name: Prepare build helpers
+          command: |
+            set -euo pipefail
+            if [ ! -d /tmp/apqora-gen-deps/node_modules/jszip ]; then
+              mkdir -p /tmp/apqora-gen-deps
+              cd /tmp/apqora-gen-deps
+              npm init -y >/dev/null
+              npm install --no-audit --no-fund jszip tsx
+            fi
+
+      - save_cache:
+          key: apqora-gen-deps-v1
+          paths:
+            - /tmp/apqora-gen-deps
+
+      - restore_cache:
+          keys:
+            - apqora-gradle-v1
+
+      - run:
+          name: Ensure Android SDK 34
+          command: |
+            set -euo pipefail
+            SDK_ROOT="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/home/circleci/android-sdk}}"
+            echo "export ANDROID_SDK_ROOT=\"$SDK_ROOT\"" >> "$BASH_ENV"
+            echo "export ANDROID_HOME=\"$SDK_ROOT\"" >> "$BASH_ENV"
+            if [ ! -d "$SDK_ROOT/platforms/android-34" ] || [ ! -d "$SDK_ROOT/build-tools/34.0.0" ]; then
+              yes | sdkmanager --licenses >/dev/null || true
+              sdkmanager "platform-tools" "platforms;android-34" "build-tools;34.0.0"
+            fi
+
+      - run:
+          name: Generate Android project
+          environment:
+            BUILD_ID: "<< pipeline.parameters.build_id >>"
+            CONFIG_B64: "<< pipeline.parameters.config_b64 >>"
+          command: |
+            set -euo pipefail
+            export CONFIG_JSON=$(node -e 'console.log(Buffer.from(process.env.CONFIG_B64 || "", "base64").toString("utf8"))')
+            unset CONFIG_B64
+            ln -sfn /tmp/apqora-gen-deps/node_modules node_modules
+            /tmp/apqora-gen-deps/node_modules/.bin/tsx scripts/ci-build-apk.mts
+
+      - run:
+          name: Compile and sign APK
+          environment:
+            BUILD_ID: "<< pipeline.parameters.build_id >>"
+          command: |
+            set -euo pipefail
+            PROJECT_DIR=$(find /tmp/apqora-ci-project -maxdepth 2 -name settings.gradle.kts -exec dirname {} \; | head -n 1 || true)
+            if [ -z "$PROJECT_DIR" ] || [ ! -f "$PROJECT_DIR/settings.gradle.kts" ]; then
+              echo "Generated Android project directory not found."
+              exit 1
+            fi
+
+            OUT_DIR="/tmp/apqora-artifact/${BUILD_ID}"
+            rm -rf "$OUT_DIR"
+            mkdir -p "$OUT_DIR"
+
+            cd "$PROJECT_DIR"
+            if ! command -v gradle >/dev/null 2>&1; then
+              echo "Gradle binary not found on PATH."
+              exit 1
+            fi
+
+            GRADLE_FLAGS=(
+              --no-daemon
+              --parallel
+              --build-cache
+              --configure-on-demand
+              -Dorg.gradle.jvmargs="-Xmx2048m -XX:+UseParallelGC -Dfile.encoding=UTF-8"
+            )
+
+            if [ -n "${APQORA_KEYSTORE_BASE64:-}" ] && [ -n "${APQORA_KEYSTORE_PASSWORD:-}" ] && [ -n "${APQORA_KEY_ALIAS:-}" ] && [ -n "${APQORA_KEY_PASSWORD:-}" ]; then
+              SIGNING_MODE="release"
+              printf '%s' "$APQORA_KEYSTORE_BASE64" | tr -d '[:space:]' | base64 -d > /tmp/apqora-release.jks
+              APQORA_KEYSTORE_PATH=/tmp/apqora-release.jks gradle assembleRelease "${GRADLE_FLAGS[@]}" -x lintVitalRelease -x lintVitalAnalyzeRelease
+              APK_SRC="app/build/outputs/apk/release/app-release.apk"
+            else
+              SIGNING_MODE="debug"
+              gradle assembleDebug "${GRADLE_FLAGS[@]}" -x lint
+              APK_SRC="app/build/outputs/apk/debug/app-debug.apk"
+            fi
+
+            rm -f /tmp/apqora-release.jks
+
+            if [ ! -f "$APK_SRC" ]; then
+              echo "Gradle finished without producing $APK_SRC"
+              exit 1
+            fi
+
+            APP_META=$(node -e '
+              const fs = require("fs");
+              const cfg = JSON.parse(fs.readFileSync("apqora.config.json", "utf8")).config;
+              const slug = String(cfg.packageName || "com.apqora.app").replace(/[^a-z0-9._-]/gi, "_");
+              const fname = `${slug}-v${cfg.versionName || "1.0.0"}.apk`;
+              console.log(JSON.stringify({ slug, fname, appName: cfg.appName, packageName: cfg.packageName, versionName: cfg.versionName || "1.0.0", versionCode: Number(cfg.versionCode || 1) }));
+            ')
+            APK_FILENAME=$(echo "$APP_META" | node -e 'const d=JSON.parse(require("fs").readFileSync(0,"utf8"));console.log(d.fname)')
+            cp "$APK_SRC" "$OUT_DIR/$APK_FILENAME"
+
+            SHA256=$(sha256sum "$OUT_DIR/$APK_FILENAME" | awk '{print $1}')
+            SIZE_BYTES=$(stat -c%s "$OUT_DIR/$APK_FILENAME")
+            SIGNER_FP=""
+            APKSIGNER=$(find "$ANDROID_SDK_ROOT/build-tools" -name apksigner 2>/dev/null | sort -V | tail -n 1 || true)
+            if [ -n "$APKSIGNER" ]; then
+              SIGNER_FP=$("$APKSIGNER" verify --print-certs "$OUT_DIR/$APK_FILENAME" 2>/dev/null | grep -m1 'SHA-256 digest:' | awk '{print toupper($NF)}' || true)
+            fi
+
+            APP_META="$APP_META" \
+            BUILD_ID="$BUILD_ID" \
+            APK_FILENAME="$APK_FILENAME" \
+            SHA256="$SHA256" \
+            SIZE_BYTES="$SIZE_BYTES" \
+            SIGNING_MODE="$SIGNING_MODE" \
+            SIGNER_FP="$SIGNER_FP" \
+            META_OUT="$OUT_DIR/metadata.json" \
+            node -e '
+              const fs = require("fs");
+              const am = JSON.parse(process.env.APP_META);
+              const meta = {
+                buildId: process.env.BUILD_ID,
+                appName: am.appName,
+                packageName: am.packageName,
+                versionName: am.versionName,
+                versionCode: am.versionCode,
+                artifactFilename: process.env.APK_FILENAME,
+                artifactSizeBytes: Number(process.env.SIZE_BYTES || 0),
+                sha256Checksum: process.env.SHA256,
+                signingMode: process.env.SIGNING_MODE,
+                signerFingerprint: process.env.SIGNER_FP || null,
+                completedAt: new Date().toISOString(),
+              };
+              fs.writeFileSync(process.env.META_OUT, JSON.stringify(meta, null, 2));
+            '
+
+      - save_cache:
+          key: apqora-gradle-v1
+          paths:
+            - /home/circleci/.gradle/caches
+            - /home/circleci/.gradle/wrapper
+
+      - store_artifacts:
+          path: /tmp/apqora-artifact
+          destination: apqora
+
+workflows:
+  version: 2
+  apqora-apk-build:
+    when: << pipeline.parameters.run_apk_build >>
+    jobs:
+      - compile-apk

@@ -3,6 +3,7 @@ import fs from 'fs';
 import path from 'path';
 import { promisify } from 'util';
 import type { EnvironmentProbeResult, IntegrationStatus } from '../src/lib/types.js';
+import { getCircleCiConfig } from './circleciBuilder.js';
 import { getFirebaseProjectId } from './firebaseAuth.js';
 import { getGitHubActionsConfig } from './githubActionsBuilder.js';
 import { getPublicSmtpStatus } from './mailer.js';
@@ -96,9 +97,12 @@ export async function probeEnvironment(): Promise<EnvironmentProbeResult> {
       workerPointsToSelf = false;
     }
   }
+  const cciConfig = getCircleCiConfig();
+  const circleCiConfigured = Boolean(cciConfig);
   const ghConfig = getGitHubActionsConfig();
   const githubActionsConfigured = Boolean(ghConfig);
-  const externalWorkerConfigured = (isHttpWorker && !workerPointsToSelf) || githubActionsConfigured;
+  const externalWorkerConfigured =
+    (isHttpWorker && !workerPointsToSelf) || circleCiConfigured || githubActionsConfigured;
   const apkBuildReady = (canCompileRealApk && canSignReleaseApk) || externalWorkerConfigured;
 
   const projectId = getFirebaseProjectId();
@@ -148,6 +152,22 @@ export async function probeEnvironment(): Promise<EnvironmentProbeResult> {
       setupSteps: [
         'Ensure Google Sign-In provider is enabled under Firebase Console > Authentication > Sign-in method.',
         'Add your production Vercel / custom domain to Authorized Domains in Firebase Authentication.',
+      ],
+    },
+    {
+      id: 'circleci_builder',
+      name: 'CircleCI Fast Cloud APK Builder (Free, Instant Start)',
+      category: 'build_worker',
+      configured: circleCiConfigured,
+      detail: cciConfig
+        ? `Configured on ${cciConfig.projectSlug} (${cciConfig.branch}). Uses prebuilt Android SDK image for ~2–3 min builds.`
+        : 'Not configured. Set APQORA_CIRCLECI_TOKEN (and optionally APQORA_CIRCLECI_PROJECT_SLUG) for fast free APK builds without credit card.',
+      requiredEnvVars: ['APQORA_CIRCLECI_TOKEN'],
+      setupSteps: [
+        'Sign in to CircleCI with GitHub (free, no credit card) and follow Barela08/APQORA.',
+        'Create a Personal API Token in CircleCI User Settings.',
+        'Set APQORA_CIRCLECI_TOKEN (and APQORA_CIRCLECI_PROJECT_SLUG=gh/Barela08/APQORA) on Vercel and redeploy.',
+        'Optional: add APQORA_KEYSTORE_BASE64, APQORA_KEYSTORE_PASSWORD, APQORA_KEY_ALIAS, APQORA_KEY_PASSWORD in CircleCI Project Environment Variables for release signing.',
       ],
     },
     {
