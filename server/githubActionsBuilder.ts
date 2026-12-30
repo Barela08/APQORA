@@ -59,8 +59,8 @@ const REPO_REGEX = /^[a-zA-Z0-9_.-]+\/[a-zA-Z0-9_.-]+$/;
 const WORKFLOW_REGEX = /^[a-zA-Z0-9_.-]+\.(ya?ml)$/;
 
 export function getGitHubActionsConfig(): GitHubActionsConfig | null {
-  const token = (process.env.APQORA_GH_TOKEN || '').trim();
-  const repo = (process.env.APQORA_GH_REPO || '').trim();
+  const token = (process.env.APQORA_GH_TOKEN || '').trim().replace(/^["']|["']$/g, '').trim();
+  const repo = (process.env.APQORA_GH_REPO || '').trim().replace(/^["']|["']$/g, '').trim();
   if (!token || !REPO_REGEX.test(repo)) return null;
   const [owner, repoName] = repo.split('/');
   const workflowRaw = (process.env.APQORA_GH_WORKFLOW || 'build-apk.yml').trim();
@@ -181,6 +181,11 @@ export async function dispatchGitHubActionsBuild(
 
   if (!res.ok) {
     const errText = await res.text().catch(() => '');
+    if (res.status === 403) {
+      throw new Error(
+        `GitHub Actions dispatch failed (HTTP 403): ${errText.slice(0, 220)}. Use a Classic GitHub Personal Access Token (ghp_...) with "repo" and "workflow" scopes in APQORA_GH_TOKEN (fine-grained tokens often return 403 on workflow_dispatch), then redeploy.`
+      );
+    }
     throw new Error(`GitHub Actions dispatch failed (HTTP ${res.status}): ${errText.slice(0, 260)}`);
   }
 

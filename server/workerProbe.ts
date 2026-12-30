@@ -161,7 +161,7 @@ export async function probeEnvironment(): Promise<EnvironmentProbeResult> {
       requiredEnvVars: ['APQORA_GH_TOKEN', 'APQORA_GH_REPO'],
       setupSteps: [
         'Ensure .github/workflows/build-apk.yml is pushed to your GitHub repository.',
-        'Create a fine-grained GitHub Personal Access Token with Actions: Read & write permission on that repo.',
+        'Create a Classic GitHub Personal Access Token (ghp_...) with repo and workflow scopes (fine-grained tokens often return 403 on workflow_dispatch).',
         'Set APQORA_GH_TOKEN and APQORA_GH_REPO (e.g. Barela08/APQORA) on your Vercel / backend environment variables.',
         'Optional: add APQORA_KEYSTORE_BASE64, APQORA_KEYSTORE_PASSWORD, APQORA_KEY_ALIAS, APQORA_KEY_PASSWORD as GitHub Actions Secrets for Play Store release signing.',
       ],

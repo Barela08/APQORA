@@ -616,7 +616,7 @@ export const BuildDetailPage: React.FC = () => {
                   Option 1 — Free Automatic In-App Builds via GitHub Actions (Recommended, No Server):
                 </div>
                 <ol className="list-decimal pl-5 space-y-1">
-                  <li>Create a fine-grained GitHub Personal Access Token with <strong>Actions: Read &amp; write</strong> access to your repo (e.g. <span className="font-mono">Barela08/APQORA</span>).</li>
+                  <li>Create a <strong>Classic</strong> GitHub Personal Access Token (<span className="font-mono">ghp_...</span>) with <strong>repo</strong> and <strong>workflow</strong> scopes (fine-grained tokens often fail with 403 on <span className="font-mono">workflow_dispatch</span>).</li>
                   <li>Set <span className="font-mono">APQORA_GH_TOKEN</span> and <span className="font-mono">APQORA_GH_REPO</span> on your Vercel / backend environment variables (and redeploy).</li>
                   <li>Click <strong>Retry APK Build</strong> below — APQORA will automatically compile on GitHub Actions and serve your real <span className="font-mono">.apk</span> here (add <span className="font-mono">APQORA_KEYSTORE_BASE64</span> GitHub Secrets for Play Store release signing).</li>
                 </ol>
