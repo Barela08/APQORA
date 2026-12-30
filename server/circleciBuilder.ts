@@ -1,6 +1,7 @@
 import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
+import zlib from 'zlib';
 import type { AppConfig, BuildLogEntry } from '../src/lib/types.js';
 import { ARTIFACTS_DIR, DATA_DIR } from './store.js';
 import { resolveSafeChildPath } from './security.js';
@@ -153,22 +154,50 @@ function loadPipelineMapping(buildId: string): BuildPipelineMapEntry | null {
   return null;
 }
 
-export function prepareConfigBase64ForCircleCi(config: AppConfig): {
-  configB64: string;
+export const CCI_PARAM_CHUNK_SIZE = 500;
+export const CCI_PARAM_MAX_CHUNKS = 60;
+
+export function prepareConfigParamsForCircleCi(config: AppConfig): {
+  params: Record<string, string>;
+  chunkCount: number;
   iconOmitted: boolean;
 } {
   let iconOmitted = false;
   const compact: AppConfig = { ...config };
-  let json = JSON.stringify(compact);
-  if (json.length > 85_000) {
+  const encode = (c: AppConfig) =>
+    zlib.gzipSync(Buffer.from(JSON.stringify(c), 'utf8'), { level: 9 }).toString('base64');
+
+  let b64 = encode(compact);
+  const maxChars = CCI_PARAM_CHUNK_SIZE * CCI_PARAM_MAX_CHUNKS;
+  if (b64.length > maxChars) {
     compact.iconDataUrl = null;
     iconOmitted = true;
-    json = JSON.stringify(compact);
+    b64 = encode(compact);
   }
-  return {
-    configB64: Buffer.from(json, 'utf8').toString('base64'),
-    iconOmitted,
-  };
+  if (b64.length > maxChars) {
+    throw new Error('App configuration exceeds cloud builder parameter limit.');
+  }
+
+  const params: Record<string, string> = {};
+  let idx = 0;
+  for (let i = 0; i < b64.length; i += CCI_PARAM_CHUNK_SIZE) {
+    const key = `c${String(idx).padStart(2, '0')}`;
+    params[key] = b64.slice(i, i + CCI_PARAM_CHUNK_SIZE);
+    idx += 1;
+  }
+  return { params, chunkCount: idx, iconOmitted };
+}
+
+export function prepareConfigBase64ForCircleCi(config: AppConfig): {
+  configB64: string;
+  iconOmitted: boolean;
+} {
+  const { params, chunkCount, iconOmitted } = prepareConfigParamsForCircleCi(config);
+  let configB64 = '';
+  for (let i = 0; i < chunkCount; i += 1) {
+    configB64 += params[`c${String(i).padStart(2, '0')}`] || '';
+  }
+  return { configB64, iconOmitted };
 }
 
 export async function dispatchCircleCiBuild(
@@ -180,7 +209,7 @@ export async function dispatchCircleCiBuild(
     throw new Error('CircleCI builder is not configured. Set APQORA_CIRCLECI_TOKEN.');
   }
 
-  const { configB64, iconOmitted } = prepareConfigBase64ForCircleCi(config);
+  const { params: configParams, iconOmitted } = prepareConfigParamsForCircleCi(config);
   const logs: BuildLogEntry[] = [
     logNow('info', 'init', `Requested APK build for ${config.packageName} v${config.versionName} (${config.versionCode}).`),
     logNow('info', 'worker', 'Starting fast cloud APK build…'),
@@ -188,6 +217,12 @@ export async function dispatchCircleCiBuild(
   if (iconOmitted) {
     logs.push(logNow('warn', 'branding', 'Uploaded icon exceeded size limit; using default launcher icon.'));
   }
+
+  const parameters: Record<string, unknown> = {
+    run_apk_build: true,
+    build_id: buildId,
+    ...configParams,
+  };
 
   const useRunEndpoint = Boolean(cfg.definitionId) || cfg.projectSlug.startsWith('circleci/');
   const triggerUrl = useRunEndpoint
@@ -199,19 +234,11 @@ export async function dispatchCircleCiBuild(
         ...(cfg.definitionId ? { definition_id: cfg.definitionId } : {}),
         config: { branch: cfg.branch },
         checkout: { branch: cfg.branch },
-        parameters: {
-          run_apk_build: true,
-          build_id: buildId,
-          config_b64: configB64,
-        },
+        parameters,
       }
     : {
         branch: cfg.branch,
-        parameters: {
-          run_apk_build: true,
-          build_id: buildId,
-          config_b64: configB64,
-        },
+        parameters,
       };
 
   const res = await fetch(triggerUrl, {
@@ -240,7 +267,8 @@ export async function dispatchCircleCiBuild(
         `Cloud builder dispatch failed (HTTP 404): Project "${cfg.projectSlug}" not found or not followed. Verify APQORA_CIRCLECI_PROJECT_SLUG and click Set Up Project on branch "${cfg.branch}".`
       );
     }
-    throw new Error(`Cloud builder dispatch failed (HTTP ${res.status}): ${errText.slice(0, 220)}`);
+    const cleanErr = errText.replace(/[A-Za-z0-9+/=]{60,}/g, '[redacted]').slice(0, 220);
+    throw new Error(`Cloud builder dispatch failed (HTTP ${res.status}): ${cleanErr}`);
   }
 
   const json = (await res.json()) as { id?: string; number?: number; created_at?: string };

@@ -7,7 +7,184 @@ parameters:
   build_id:
     type: string
     default: ""
-  config_b64:
+  c00:
+    type: string
+    default: ""
+  c01:
+    type: string
+    default: ""
+  c02:
+    type: string
+    default: ""
+  c03:
+    type: string
+    default: ""
+  c04:
+    type: string
+    default: ""
+  c05:
+    type: string
+    default: ""
+  c06:
+    type: string
+    default: ""
+  c07:
+    type: string
+    default: ""
+  c08:
+    type: string
+    default: ""
+  c09:
+    type: string
+    default: ""
+  c10:
+    type: string
+    default: ""
+  c11:
+    type: string
+    default: ""
+  c12:
+    type: string
+    default: ""
+  c13:
+    type: string
+    default: ""
+  c14:
+    type: string
+    default: ""
+  c15:
+    type: string
+    default: ""
+  c16:
+    type: string
+    default: ""
+  c17:
+    type: string
+    default: ""
+  c18:
+    type: string
+    default: ""
+  c19:
+    type: string
+    default: ""
+  c20:
+    type: string
+    default: ""
+  c21:
+    type: string
+    default: ""
+  c22:
+    type: string
+    default: ""
+  c23:
+    type: string
+    default: ""
+  c24:
+    type: string
+    default: ""
+  c25:
+    type: string
+    default: ""
+  c26:
+    type: string
+    default: ""
+  c27:
+    type: string
+    default: ""
+  c28:
+    type: string
+    default: ""
+  c29:
+    type: string
+    default: ""
+  c30:
+    type: string
+    default: ""
+  c31:
+    type: string
+    default: ""
+  c32:
+    type: string
+    default: ""
+  c33:
+    type: string
+    default: ""
+  c34:
+    type: string
+    default: ""
+  c35:
+    type: string
+    default: ""
+  c36:
+    type: string
+    default: ""
+  c37:
+    type: string
+    default: ""
+  c38:
+    type: string
+    default: ""
+  c39:
+    type: string
+    default: ""
+  c40:
+    type: string
+    default: ""
+  c41:
+    type: string
+    default: ""
+  c42:
+    type: string
+    default: ""
+  c43:
+    type: string
+    default: ""
+  c44:
+    type: string
+    default: ""
+  c45:
+    type: string
+    default: ""
+  c46:
+    type: string
+    default: ""
+  c47:
+    type: string
+    default: ""
+  c48:
+    type: string
+    default: ""
+  c49:
+    type: string
+    default: ""
+  c50:
+    type: string
+    default: ""
+  c51:
+    type: string
+    default: ""
+  c52:
+    type: string
+    default: ""
+  c53:
+    type: string
+    default: ""
+  c54:
+    type: string
+    default: ""
+  c55:
+    type: string
+    default: ""
+  c56:
+    type: string
+    default: ""
+  c57:
+    type: string
+    default: ""
+  c58:
+    type: string
+    default: ""
+  c59:
     type: string
     default: ""
 
@@ -73,13 +250,87 @@ jobs:
           name: Generate Android project
           environment:
             BUILD_ID: "<< pipeline.parameters.build_id >>"
-            CONFIG_B64: "<< pipeline.parameters.config_b64 >>"
+            C00: "<< pipeline.parameters.c00 >>"
+            C01: "<< pipeline.parameters.c01 >>"
+            C02: "<< pipeline.parameters.c02 >>"
+            C03: "<< pipeline.parameters.c03 >>"
+            C04: "<< pipeline.parameters.c04 >>"
+            C05: "<< pipeline.parameters.c05 >>"
+            C06: "<< pipeline.parameters.c06 >>"
+            C07: "<< pipeline.parameters.c07 >>"
+            C08: "<< pipeline.parameters.c08 >>"
+            C09: "<< pipeline.parameters.c09 >>"
+            C10: "<< pipeline.parameters.c10 >>"
+            C11: "<< pipeline.parameters.c11 >>"
+            C12: "<< pipeline.parameters.c12 >>"
+            C13: "<< pipeline.parameters.c13 >>"
+            C14: "<< pipeline.parameters.c14 >>"
+            C15: "<< pipeline.parameters.c15 >>"
+            C16: "<< pipeline.parameters.c16 >>"
+            C17: "<< pipeline.parameters.c17 >>"
+            C18: "<< pipeline.parameters.c18 >>"
+            C19: "<< pipeline.parameters.c19 >>"
+            C20: "<< pipeline.parameters.c20 >>"
+            C21: "<< pipeline.parameters.c21 >>"
+            C22: "<< pipeline.parameters.c22 >>"
+            C23: "<< pipeline.parameters.c23 >>"
+            C24: "<< pipeline.parameters.c24 >>"
+            C25: "<< pipeline.parameters.c25 >>"
+            C26: "<< pipeline.parameters.c26 >>"
+            C27: "<< pipeline.parameters.c27 >>"
+            C28: "<< pipeline.parameters.c28 >>"
+            C29: "<< pipeline.parameters.c29 >>"
+            C30: "<< pipeline.parameters.c30 >>"
+            C31: "<< pipeline.parameters.c31 >>"
+            C32: "<< pipeline.parameters.c32 >>"
+            C33: "<< pipeline.parameters.c33 >>"
+            C34: "<< pipeline.parameters.c34 >>"
+            C35: "<< pipeline.parameters.c35 >>"
+            C36: "<< pipeline.parameters.c36 >>"
+            C37: "<< pipeline.parameters.c37 >>"
+            C38: "<< pipeline.parameters.c38 >>"
+            C39: "<< pipeline.parameters.c39 >>"
+            C40: "<< pipeline.parameters.c40 >>"
+            C41: "<< pipeline.parameters.c41 >>"
+            C42: "<< pipeline.parameters.c42 >>"
+            C43: "<< pipeline.parameters.c43 >>"
+            C44: "<< pipeline.parameters.c44 >>"
+            C45: "<< pipeline.parameters.c45 >>"
+            C46: "<< pipeline.parameters.c46 >>"
+            C47: "<< pipeline.parameters.c47 >>"
+            C48: "<< pipeline.parameters.c48 >>"
+            C49: "<< pipeline.parameters.c49 >>"
+            C50: "<< pipeline.parameters.c50 >>"
+            C51: "<< pipeline.parameters.c51 >>"
+            C52: "<< pipeline.parameters.c52 >>"
+            C53: "<< pipeline.parameters.c53 >>"
+            C54: "<< pipeline.parameters.c54 >>"
+            C55: "<< pipeline.parameters.c55 >>"
+            C56: "<< pipeline.parameters.c56 >>"
+            C57: "<< pipeline.parameters.c57 >>"
+            C58: "<< pipeline.parameters.c58 >>"
+            C59: "<< pipeline.parameters.c59 >>"
           command: |
             set -euo pipefail
-            export CONFIG_JSON=$(node -e 'console.log(Buffer.from(process.env.CONFIG_B64 || "", "base64").toString("utf8"))')
-            unset CONFIG_B64
             ln -sfn /tmp/apqora-gen-deps/node_modules node_modules
-            /tmp/apqora-gen-deps/node_modules/.bin/tsx scripts/ci-build-apk.mts
+            node -e '
+              const zlib = require("zlib");
+              const { execFileSync } = require("child_process");
+              let b64 = "";
+              for (let i = 0; i < 60; i++) {
+                b64 += process.env["C" + String(i).padStart(2, "0")] || "";
+              }
+              if (!b64) throw new Error("Missing build configuration chunks.");
+              const configJson = zlib.gunzipSync(Buffer.from(b64, "base64")).toString("utf8");
+              const childEnv = { ...process.env, CONFIG_JSON: configJson };
+              for (let i = 0; i < 60; i++) {
+                delete childEnv["C" + String(i).padStart(2, "0")];
+              }
+              execFileSync("/tmp/apqora-gen-deps/node_modules/.bin/tsx", ["scripts/ci-build-apk.mts"], {
+                stdio: "inherit",
+                env: childEnv,
+              });
+            '
 
       - run:
           name: Compile and sign APK
@@ -113,7 +364,7 @@ jobs:
 
             if [ -n "${APQORA_KEYSTORE_BASE64:-}" ] && [ -n "${APQORA_KEYSTORE_PASSWORD:-}" ] && [ -n "${APQORA_KEY_ALIAS:-}" ] && [ -n "${APQORA_KEY_PASSWORD:-}" ]; then
               SIGNING_MODE="release"
-              printf '%s' "$APQORA_KEYSTORE_BASE64" | tr -d '[:space:]' | base64 -d > /tmp/apqora-release.jks
+              printf "%s" "$APQORA_KEYSTORE_BASE64" | tr -d "[:space:]" | base64 -d > /tmp/apqora-release.jks
               APQORA_KEYSTORE_PATH=/tmp/apqora-release.jks gradle assembleRelease "${GRADLE_FLAGS[@]}" -x lintVitalRelease -x lintVitalAnalyzeRelease
               APK_SRC="app/build/outputs/apk/release/app-release.apk"
             else
@@ -144,7 +395,7 @@ jobs:
             SIGNER_FP=""
             APKSIGNER=$(find "$ANDROID_SDK_ROOT/build-tools" -name apksigner 2>/dev/null | sort -V | tail -n 1 || true)
             if [ -n "$APKSIGNER" ]; then
-              SIGNER_FP=$("$APKSIGNER" verify --print-certs "$OUT_DIR/$APK_FILENAME" 2>/dev/null | grep -m1 'SHA-256 digest:' | awk '{print toupper($NF)}' || true)
+              SIGNER_FP=$("$APKSIGNER" verify --print-certs "$OUT_DIR/$APK_FILENAME" 2>/dev/null | grep -m1 "SHA-256 digest:" | awk '{print toupper($NF)}' || true)
             fi
 
             APP_META="$APP_META" \

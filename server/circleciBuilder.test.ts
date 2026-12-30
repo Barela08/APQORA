@@ -1,11 +1,16 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
+import zlib from 'node:zlib';
 import {
+  CCI_PARAM_CHUNK_SIZE,
+  CCI_PARAM_MAX_CHUNKS,
   computeCircleCiProgress,
   getCircleCiConfig,
   makeSignedCircleToken,
   parseSignedCircleToken,
   prepareConfigBase64ForCircleCi,
+  prepareConfigParamsForCircleCi,
 } from './circleciBuilder';
 import type { AppConfig } from '../src/lib/types';
 
@@ -79,18 +84,31 @@ test('makeSignedCircleToken and parseSignedCircleToken verify HMAC and reject ta
   assert.equal(parseSignedCircleToken(token.replace('cci_42_', 'cci_43_'), secret), null);
 });
 
-test('prepareConfigBase64ForCircleCi encodes config safely and strips oversized icons', () => {
-  const normal = prepareConfigBase64ForCircleCi(sampleConfig);
+test('prepareConfigParamsForCircleCi compresses and chunks under CircleCI 512-char limit', () => {
+  const normal = prepareConfigParamsForCircleCi(sampleConfig);
   assert.equal(normal.iconOmitted, false);
-  const decoded = JSON.parse(Buffer.from(normal.configB64, 'base64').toString('utf8'));
+  assert.ok(normal.chunkCount >= 1 && normal.chunkCount <= CCI_PARAM_MAX_CHUNKS);
+  for (const [k, v] of Object.entries(normal.params)) {
+    assert.match(k, /^c\d{2}$/);
+    assert.ok(v.length <= CCI_PARAM_CHUNK_SIZE && v.length <= 512);
+  }
+  const joined = prepareConfigBase64ForCircleCi(sampleConfig).configB64;
+  const decoded = JSON.parse(zlib.gunzipSync(Buffer.from(joined, 'base64')).toString('utf8'));
   assert.equal(decoded.appName, 'HAXCHAT');
 
-  const huge = prepareConfigBase64ForCircleCi({
+  // High-entropy base64 icon exceeds max compressed chunk budget -> cleanly stripped
+  const randomIcon = crypto.randomBytes(40_000).toString('base64');
+  const huge = prepareConfigParamsForCircleCi({
     ...sampleConfig,
-    iconDataUrl: `data:image/png;base64,${'A'.repeat(220_000)}`,
+    iconDataUrl: `data:image/png;base64,${randomIcon}`,
   });
   assert.equal(huge.iconOmitted, true);
-  assert.equal(JSON.parse(Buffer.from(huge.configB64, 'base64').toString('utf8')).iconDataUrl, null);
+  assert.ok(huge.chunkCount <= CCI_PARAM_MAX_CHUNKS);
+  const hugeJoined = prepareConfigBase64ForCircleCi({
+    ...sampleConfig,
+    iconDataUrl: `data:image/png;base64,${randomIcon}`,
+  }).configB64;
+  assert.equal(JSON.parse(zlib.gunzipSync(Buffer.from(hugeJoined, 'base64')).toString('utf8')).iconDataUrl, null);
 });
 
 test('computeCircleCiProgress returns white-label percentages from steps or elapsed time', () => {
