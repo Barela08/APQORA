@@ -56,7 +56,7 @@ test('getCircleCiConfig supports explicit slug, APQORA_GH_REPO fallback, and str
     assert.equal(fallback.token, 'CCIPAT_test_token');
     assert.equal(fallback.projectSlug, 'gh/Barela08/APQORA');
 
-    process.env.APQORA_CIRCLECI_PROJECT_SLUG = 'gh/Barela08/CustomRepo';
+    process.env.APQORA_CIRCLECI_PROJECT_SLUG = 'github/Barela08/CustomRepo/';
     const explicit = getCircleCiConfig();
     assert.ok(explicit);
     assert.equal(explicit.projectSlug, 'gh/Barela08/CustomRepo');

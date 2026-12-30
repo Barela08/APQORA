@@ -610,51 +610,20 @@ export const BuildDetailPage: React.FC = () => {
             )}
           </div>
         ) : (
-          /* Honest Worker Error / Failed Build Panel — NEVER falsely reports APK success! */
+          /* Honest Build Failure Panel — clean UI, NEVER falsely reports APK success */
           <div className="rounded-xl border border-red-200 dark:border-red-900 bg-white dark:bg-[#0F172A] p-6 sm:p-7 space-y-5">
             <div className="flex items-start gap-3.5">
               <AlertTriangle className="w-6 h-6 text-red-600 shrink-0 mt-0.5" />
               <div className="space-y-2 min-w-0">
                 <h2 className="text-lg font-display font-bold text-slate-900 dark:text-white">
                   {effectiveBuild?.status === 'awaiting_worker'
-                    ? 'No Signed APK Produced — Worker Required'
-                    : 'APK Build Failed — Cloud Builder Setup Required'}
+                    ? 'Build Service Unavailable'
+                    : 'APK Build Failed'}
                 </h2>
                 <p className="text-sm text-slate-600 dark:text-slate-300 leading-relaxed break-words">
                   {effectiveBuild?.errorMessage ||
-                    'An Android SDK/Gradle build worker or GitHub Actions builder is required to compile genuine installable APKs. APQORA never generates fake APKs or renames ZIP files to .apk.'}
+                    'Could not compile your APK right now. Please try again in a moment.'}
                 </p>
-              </div>
-            </div>
-
-            <div className="rounded-lg bg-slate-50 dark:bg-[#0B1117] border border-slate-200 dark:border-slate-800 p-4 text-xs text-slate-600 dark:text-slate-300 space-y-3">
-              <div className="space-y-1.5">
-                <div className="font-semibold text-slate-900 dark:text-white">
-                  Option 1 — Free Automatic In-App Builds via GitHub Actions (Recommended, No Server):
-                </div>
-                <ol className="list-decimal pl-5 space-y-1">
-                  <li>Create a <strong>Classic</strong> GitHub Personal Access Token (<span className="font-mono">ghp_...</span>) with <strong>repo</strong> and <strong>workflow</strong> scopes (fine-grained tokens often fail with 403 on <span className="font-mono">workflow_dispatch</span>).</li>
-                  <li>Set <span className="font-mono">APQORA_GH_TOKEN</span> and <span className="font-mono">APQORA_GH_REPO</span> on your Vercel / backend environment variables (and redeploy).</li>
-                  <li>Click <strong>Retry APK Build</strong> below — APQORA will automatically compile on GitHub Actions and serve your real <span className="font-mono">.apk</span> here (add <span className="font-mono">APQORA_KEYSTORE_BASE64</span> GitHub Secrets for Play Store release signing).</li>
-                </ol>
-              </div>
-              <div className="border-t border-slate-200 dark:border-slate-800 pt-3 space-y-1.5">
-                <div className="font-semibold text-slate-900 dark:text-white">
-                  Option 2 — Manual Source ZIP + GitHub Actions:
-                </div>
-                <ol className="list-decimal pl-5 space-y-1">
-                  <li>Click <strong>Export Source ZIP</strong> below (contains your complete Kotlin/Gradle project + <span className="font-mono">.github/workflows/build-apk.yml</span>).</li>
-                  <li>Extract and push to any GitHub repo, then download the compiled <span className="font-mono">.apk</span> from its <strong>Actions</strong> tab.</li>
-                </ol>
-              </div>
-              <div className="border-t border-slate-200 dark:border-slate-800 pt-3 space-y-1.5">
-                <div className="font-semibold text-slate-900 dark:text-white">
-                  Option 3 — Dedicated Docker Build Worker (<span className="font-mono">/worker/Dockerfile</span>):
-                </div>
-                <ol className="list-decimal pl-5 space-y-1">
-                  <li>Deploy <span className="font-mono">/worker/Dockerfile</span> on Cloud Run, Railway, Fly.io, or a VPS with OpenJDK 17, Gradle 8.7, Android SDK 34, and your release keystore.</li>
-                  <li>Set <span className="font-mono">APQORA_BUILD_WORKER_URL</span> and <span className="font-mono">APQORA_BUILD_WORKER_SECRET</span> on the backend.</li>
-                </ol>
               </div>
             </div>
 
@@ -667,15 +636,6 @@ export const BuildDetailPage: React.FC = () => {
               >
                 {retrying ? <Loader2 className="w-4 h-4 animate-spin" /> : <RotateCcw className="w-4 h-4" />}
                 <span>Retry APK Build</span>
-              </button>
-              <button
-                type="button"
-                disabled={exportingSource}
-                onClick={handleDeveloperSourceExport}
-                className="inline-flex items-center gap-2 px-4 py-2.5 rounded-lg border border-emerald-600/50 text-emerald-700 dark:text-emerald-400 hover:bg-emerald-50 dark:hover:bg-emerald-950/30 disabled:opacity-60 text-sm font-semibold cursor-pointer"
-              >
-                {exportingSource ? <Loader2 className="w-4 h-4 animate-spin" /> : <Code2 className="w-4 h-4" />}
-                <span>Export Source ZIP (Not an APK)</span>
               </button>
               <Link
                 to={`/dashboard/apps/${build.appId}`}
@@ -690,15 +650,15 @@ export const BuildDetailPage: React.FC = () => {
                 className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-500 hover:text-slate-800 dark:hover:text-slate-200 cursor-pointer sm:ml-auto"
               >
                 <Code2 className="w-3.5 h-3.5" />
-                <span>{showDevExport ? 'Hide Export Info' : 'About Source ZIP'}</span>
+                <span>{showDevExport ? 'Hide Source Export' : 'Export Source'}</span>
               </button>
             </div>
 
             {showDevExport && (
               <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#0B1117] p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
                 <div className="text-slate-600 dark:text-slate-400">
-                  <strong className="text-slate-900 dark:text-white">Developer Source Export (Not an APK):</strong>{' '}
-                  Export the raw Kotlin/Gradle Android Studio project to compile locally or via GitHub Actions.
+                  <strong className="text-slate-900 dark:text-white">Android Source Project (Not an APK):</strong>{' '}
+                  Download the generated Kotlin/Gradle project ZIP for local Android Studio builds.
                 </div>
                 <button
                   type="button"

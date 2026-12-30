@@ -70,13 +70,14 @@ export function getCircleCiConfig(): CircleCiConfig | null {
   const token = cleanEnv(process.env.APQORA_CIRCLECI_TOKEN);
   if (!token) return null;
 
-  let projectSlug = cleanEnv(process.env.APQORA_CIRCLECI_PROJECT_SLUG);
+  let projectSlug = cleanEnv(process.env.APQORA_CIRCLECI_PROJECT_SLUG).replace(/^\/+|\/+$/g, '');
   if (!projectSlug) {
-    const ghRepo = cleanEnv(process.env.APQORA_GH_REPO);
+    const ghRepo = cleanEnv(process.env.APQORA_GH_REPO).replace(/^\/+|\/+$/g, '');
     if (/^[a-zA-Z0-9_.-]+\/[a-zA-Z0-9_.-]+$/.test(ghRepo)) {
       projectSlug = `gh/${ghRepo}`;
     }
   }
+  projectSlug = projectSlug.replace(/^github\//, 'gh/').replace(/^bitbucket\//, 'bb/');
   if (!SLUG_REGEX.test(projectSlug)) return null;
 
   const branch = cleanEnv(process.env.APQORA_CIRCLECI_BRANCH) || 'main';
@@ -87,7 +88,6 @@ export function getCircleCiConfig(): CircleCiConfig | null {
 function cciHeaders(token: string): Record<string, string> {
   return {
     Authorization: `Bearer ${token}`,
-    'Circle-Token': token,
     Accept: 'application/json',
     'User-Agent': 'APQORA-Cloud-Builder',
   };
@@ -225,6 +225,21 @@ export async function dispatchCircleCiBuild(
 
   if (!res.ok) {
     const errText = await res.text().catch(() => '');
+    if (res.status === 403) {
+      throw new Error(
+        `Cloud builder dispatch failed (HTTP 403): Permission denied. Make sure APQORA_CIRCLECI_TOKEN is a Personal API Token (not a Project token) with Write or Admin access, and "Block all new work" is off in CircleCI Org/Project Settings -> Advanced.`
+      );
+    }
+    if (res.status === 401) {
+      throw new Error(
+        `Cloud builder dispatch failed (HTTP 401): Invalid or expired token. Regenerate a Personal API Token with Write/Admin access in CircleCI User Settings -> Personal API Tokens and redeploy.`
+      );
+    }
+    if (res.status === 404) {
+      throw new Error(
+        `Cloud builder dispatch failed (HTTP 404): Project "${cfg.projectSlug}" not found or not followed. Verify APQORA_CIRCLECI_PROJECT_SLUG and click Set Up Project on branch "${cfg.branch}".`
+      );
+    }
     throw new Error(`Cloud builder dispatch failed (HTTP ${res.status}): ${errText.slice(0, 220)}`);
   }
 
