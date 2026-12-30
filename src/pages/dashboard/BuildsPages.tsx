@@ -180,7 +180,7 @@ export const BuildDetailPage: React.FC = () => {
     refetchInterval: (q) => {
       const s = q.state.data?.status;
       if (s === 'completed' || s === 'failed' || s === 'cancelled' || s === 'unavailable') return false;
-      return 6000;
+      return 5000;
     },
     retry: 1,
   });

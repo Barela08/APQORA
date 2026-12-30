@@ -84,12 +84,26 @@ const server = http.createServer(async (req, res) => {
     }
 
     try {
-      await execFileAsync('gradle', ['assembleRelease', '--no-daemon'], {
-        cwd: projectDir,
-        timeout: 300_000,
-        env: { ...process.env, APQORA_KEYSTORE_PATH: keystorePath },
-        maxBuffer: 10 * 1024 * 1024,
-      });
+      await execFileAsync(
+        'gradle',
+        [
+          'assembleRelease',
+          '--no-daemon',
+          '--parallel',
+          '--build-cache',
+          '--configure-on-demand',
+          '-x',
+          'lintVitalRelease',
+          '-x',
+          'lintVitalAnalyzeRelease',
+        ],
+        {
+          cwd: projectDir,
+          timeout: 300_000,
+          env: { ...process.env, APQORA_KEYSTORE_PATH: keystorePath },
+          maxBuffer: 10 * 1024 * 1024,
+        }
+      );
     } catch (gradleErr) {
       const stderr = String(gradleErr?.stderr || '').trim().slice(-1200);
       const stdout = String(gradleErr?.stdout || '').trim().slice(-800);

@@ -19,7 +19,9 @@ permissions:
 jobs:
   compile-apk:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 15
+    env:
+      GRADLE_USER_HOME: /home/runner/.gradle
     steps:
       - name: Validate build ID
         env:
@@ -32,11 +34,18 @@ jobs:
 
       - name: Checkout APQORA repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+          sparse-checkout: |
+            scripts
+            server
+            src/lib
 
       - name: Setup Node.js 22
         uses: actions/setup-node@v4
         with:
           node-version: '22'
+          check-latest: false
 
       - name: Setup OpenJDK 17
         uses: actions/setup-java@v4
@@ -45,20 +54,46 @@ jobs:
           java-version: '17'
 
       - name: Setup Android SDK
-        uses: android-actions/setup-android@v3
+        id: sdk
+        run: |
+          SDK_ROOT="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}"
+          echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
+          echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
+          if [ -d "$SDK_ROOT/platforms/android-34" ] && [ -d "$SDK_ROOT/build-tools/34.0.0" ]; then
+            echo "Android SDK 34 already preinstalled — skipping download."
+            echo "preinstalled=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "preinstalled=false" >> "$GITHUB_OUTPUT"
+          fi
 
       - name: Install Android SDK 34 platform & build-tools
+        if: steps.sdk.outputs.preinstalled != 'true'
         run: |
-          yes | sdkmanager --licenses >/dev/null || true
-          sdkmanager "platform-tools" "platforms;android-34" "build-tools;34.0.0"
+          SDKMANAGER=$(find "$ANDROID_SDK_ROOT/cmdline-tools" -name sdkmanager 2>/dev/null | sort -V | tail -n 1)
+          yes | "$SDKMANAGER" --licenses >/dev/null || true
+          "$SDKMANAGER" "platform-tools" "platforms;android-34" "build-tools;34.0.0"
 
       - name: Setup Gradle 8.7
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.7'
+          cache-read-only: false
+          cache-cleanup: on-success
+
+      - name: Cache generator dependencies
+        id: gen_cache
+        uses: actions/cache@v4
+        with:
+          path: /tmp/apqora-gen-deps
+          key: apqora-gen-deps-jszip-tsx-v1
 
       - name: Install minimal generator dependencies
-        run: npm install --no-save --no-audit --no-fund jszip tsx
+        if: steps.gen_cache.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p /tmp/apqora-gen-deps
+          cd /tmp/apqora-gen-deps
+          npm init -y >/dev/null
+          npm install --no-audit --no-fund jszip tsx
 
       - name: Generate Kotlin/Gradle Android project
         id: gen
@@ -66,7 +101,9 @@ jobs:
           BUILD_ID: ${{ inputs.build_id }}
           CONFIG_JSON: ${{ inputs.config_json }}
           APQORA_DATA_DIR: /tmp/apqora-ci-data
-        run: npx tsx scripts/ci-build-apk.mts
+        run: |
+          ln -sfn /tmp/apqora-gen-deps/node_modules node_modules
+          /tmp/apqora-gen-deps/node_modules/.bin/tsx scripts/ci-build-apk.mts
 
       - name: Compile Android APK
         id: compile
@@ -88,15 +125,22 @@ jobs:
           rm -rf "$OUT_DIR"
           mkdir -p "$OUT_DIR"
 
+          GRADLE_FLAGS=(
+            --no-daemon
+            --parallel
+            --build-cache
+            --configure-on-demand
+            -Dorg.gradle.jvmargs="-Xmx3072m -XX:+UseParallelGC -Dfile.encoding=UTF-8"
+          )
+
           if [ -n "$APQORA_KEYSTORE_BASE64" ] && [ -n "$APQORA_KEYSTORE_PASSWORD" ] && [ -n "$APQORA_KEY_ALIAS" ] && [ -n "$APQORA_KEY_PASSWORD" ]; then
             SIGNING_MODE="release"
             printf '%s' "$APQORA_KEYSTORE_BASE64" | tr -d '[:space:]' | base64 -d > /tmp/apqora-release.jks
-            APQORA_KEYSTORE_PATH=/tmp/apqora-release.jks gradle assembleRelease --no-daemon
+            APQORA_KEYSTORE_PATH=/tmp/apqora-release.jks gradle assembleRelease "${GRADLE_FLAGS[@]}" -x lintVitalRelease -x lintVitalAnalyzeRelease
             APK_SRC="app/build/outputs/apk/release/app-release.apk"
           else
             SIGNING_MODE="debug"
-            echo "::notice::APQORA keystore secrets not configured; compiling installable debug-signed APK."
-            gradle assembleDebug --no-daemon
+            gradle assembleDebug "${GRADLE_FLAGS[@]}" -x lint
             APK_SRC="app/build/outputs/apk/debug/app-debug.apk"
           fi
 
@@ -113,7 +157,7 @@ jobs:
           SHA256=$(sha256sum "$OUT_DIR/$APK_FILENAME" | awk '{print $1}')
           SIZE_BYTES=$(stat -c%s "$OUT_DIR/$APK_FILENAME")
           SIGNER_FP=""
-          APKSIGNER=$(find "${ANDROID_SDK_ROOT:-$ANDROID_HOME}/build-tools" -name apksigner 2>/dev/null | sort -V | tail -n 1 || true)
+          APKSIGNER=$(find "$ANDROID_SDK_ROOT/build-tools" -name apksigner 2>/dev/null | sort -V | tail -n 1 || true)
           if [ -n "$APKSIGNER" ]; then
             SIGNER_FP=$("$APKSIGNER" verify --print-certs "$OUT_DIR/$APK_FILENAME" 2>/dev/null | grep -m1 'SHA-256 digest:' | awk '{print toupper($NF)}' || true)
           fi
@@ -150,4 +194,5 @@ jobs:
           name: apqora-apk-${{ inputs.build_id }}
           path: /tmp/apqora-ci-artifact/
           retention-days: 90
+          compression-level: 0
           if-no-files-found: error

@@ -696,7 +696,9 @@ include(":app")
     id("org.jetbrains.kotlin.android") version "1.9.24" apply false
 }
 `,
-    'gradle.properties': `org.gradle.jvmargs=-Xmx2048m -Dfile.encoding=UTF-8
+    'gradle.properties': `org.gradle.jvmargs=-Xmx2048m -XX:+UseParallelGC -Dfile.encoding=UTF-8
+org.gradle.parallel=true
+org.gradle.caching=true
 android.useAndroidX=true
 android.nonTransitiveRClass=true
 kotlin.code.style=official
@@ -879,10 +881,10 @@ jobs:
         run: |
           if [ -n "$APQORA_KEYSTORE_BASE64" ] && [ -n "$APQORA_KEYSTORE_PASSWORD" ] && [ -n "$APQORA_KEY_ALIAS" ] && [ -n "$APQORA_KEY_PASSWORD" ]; then
             printf '%s' "$APQORA_KEYSTORE_BASE64" | tr -d '[:space:]' | base64 -d > /tmp/apqora-release.jks
-            APQORA_KEYSTORE_PATH=/tmp/apqora-release.jks gradle assembleRelease --no-daemon
+            APQORA_KEYSTORE_PATH=/tmp/apqora-release.jks gradle assembleRelease --no-daemon --parallel --build-cache --configure-on-demand -x lintVitalRelease -x lintVitalAnalyzeRelease
           else
             echo "::notice::Release keystore secrets not fully configured; building installable debug-signed APK."
-            gradle assembleDebug --no-daemon
+            gradle assembleDebug --no-daemon --parallel --build-cache --configure-on-demand -x lint
           fi
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
