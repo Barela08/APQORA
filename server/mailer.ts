@@ -52,6 +52,8 @@ const DEFAULT_MAIL_FROM_NAME = 'APQORA (HackifyPro)';
 const MAX_MAIL_LOGS = 500;
 const VERIFICATION_TTL_MS = 24 * 60 * 60 * 1000;
 
+const memorySmtpOverrides = new Map<string, SmtpConfigStored>();
+
 function getDataDir(): string {
   return process.env.APQORA_DATA_DIR ? path.resolve(process.env.APQORA_DATA_DIR) : DATA_DIR;
 }
@@ -72,28 +74,37 @@ function getVerifiedUsersFile(): string {
   return path.join(getDataDir(), 'verified-users.json');
 }
 
-function ensureDir(filePath: string): void {
-  const dir = path.dirname(filePath);
-  if (!fs.existsSync(dir)) {
-    fs.mkdirSync(dir, { recursive: true });
+function ensureDir(filePath: string): boolean {
+  try {
+    const dir = path.dirname(filePath);
+    if (!fs.existsSync(dir)) {
+      fs.mkdirSync(dir, { recursive: true });
+    }
+    return true;
+  } catch {
+    return false;
   }
 }
 
 function readJson<T>(filePath: string, fallback: T): T {
-  ensureDir(filePath);
-  if (!fs.existsSync(filePath)) return fallback;
   try {
+    if (!fs.existsSync(filePath)) return fallback;
     return JSON.parse(fs.readFileSync(filePath, 'utf8')) as T;
   } catch {
     return fallback;
   }
 }
 
-function writeJsonAtomic(filePath: string, value: unknown): void {
-  ensureDir(filePath);
-  const tmp = `${filePath}.${crypto.randomBytes(4).toString('hex')}.tmp`;
-  fs.writeFileSync(tmp, JSON.stringify(value, null, 2), { encoding: 'utf8', mode: 0o600 });
-  fs.renameSync(tmp, filePath);
+function writeJsonAtomic(filePath: string, value: unknown): boolean {
+  try {
+    if (!ensureDir(filePath)) return false;
+    const tmp = `${filePath}.${crypto.randomBytes(4).toString('hex')}.tmp`;
+    fs.writeFileSync(tmp, JSON.stringify(value, null, 2), { encoding: 'utf8', mode: 0o600 });
+    fs.renameSync(tmp, filePath);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 export function escapeHtml(input: string): string {
@@ -158,9 +169,10 @@ function parsePort(value: unknown, fallback = 587): number {
 
 function loadStoredSmtp(): SmtpConfigStored | null {
   const file = getSmtpFile();
-  if (!fs.existsSync(file)) return null;
-  const parsed = readJson<Partial<SmtpConfigStored> | null>(file, null);
-  if (!parsed || typeof parsed !== 'object') return null;
+  const parsed = fs.existsSync(file) ? readJson<Partial<SmtpConfigStored> | null>(file, null) : null;
+  if (!parsed || typeof parsed !== 'object') {
+    return memorySmtpOverrides.get(file) ?? null;
+  }
   return {
     host: String(parsed.host || '').trim(),
     port: parsePort(parsed.port, 587),
@@ -302,7 +314,9 @@ export function saveSmtpSettings(input: SaveSmtpInput, actorEmail: string): Smtp
     updatedBy: actorEmail,
   };
 
-  writeJsonAtomic(getSmtpFile(), record);
+  const file = getSmtpFile();
+  memorySmtpOverrides.set(file, record);
+  writeJsonAtomic(file, record);
   return getPublicSmtpStatus();
 }
 

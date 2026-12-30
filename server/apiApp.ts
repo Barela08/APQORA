@@ -1,4 +1,3 @@
-import 'dotenv/config';
 import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
@@ -1050,6 +1049,15 @@ export function createApiApp() {
   // Unknown API route returns JSON 404
   app.use('/api', (_req, res) => {
     res.status(404).json({ error: 'API endpoint not found.' });
+  });
+
+  // Return JSON errors instead of default HTML 500 pages
+  app.use((err: unknown, _req: Request, res: Response, _next: NextFunction) => {
+    const message = err instanceof Error ? err.message : 'Internal server error.';
+    console.error('APQORA API error:', err);
+    if (!res.headersSent) {
+      res.status(500).json({ error: message });
+    }
   });
 
   return app;

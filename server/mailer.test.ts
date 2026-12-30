@@ -118,6 +118,10 @@ test('verification tokens are single-use and mark the user as SMTP-verified', ()
 });
 
 test('parseFromAddress handles quoted Name <email> and plain emails', () => {
+  assert.deepEqual(parseFromAddress('"HackifyPro Alert" <hackifypro@gmail.com>', 'fallback@example.com'), {
+    fromEmail: 'hackifypro@gmail.com',
+    fromName: 'HackifyPro Alert',
+  });
   assert.deepEqual(parseFromAddress('"APQORA <hackifypro@gmail.com>"', 'fallback@example.com'), {
     fromEmail: 'hackifypro@gmail.com',
     fromName: 'APQORA',
