@@ -1,0 +1,6 @@
+---
+name: ci tests
+discover: find server src -type f -name '*.test.ts' | sort
+run: node --import tsx --test --test-reporter=./scripts/node-junit-reporter.mjs --test-reporter-destination="<< outputs.junit >>" << test.atoms >>
+options:
+  store-test-results: true

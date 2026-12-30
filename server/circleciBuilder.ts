@@ -431,18 +431,55 @@ async function resolvePipelineId(buildId: string, cfg: CircleCiConfig): Promise<
   const known = loadPipelineMapping(buildId);
   if (known) return known.pipelineId;
 
-  // Cold-start fallback: inspect recent pipelines for our build artifact or matching trigger param
+  // Cold-start fallback: inspect recent pipelines on this branch (works while queued, running, failed, or done)
   const listUrl = `https://circleci.com/api/v2/project/${cfg.projectSlug}/pipeline?branch=${encodeURIComponent(cfg.branch)}`;
   const res = await fetch(listUrl, { headers: cciHeaders(cfg.token) });
   if (!res.ok) return null;
   const json = (await res.json()) as {
     items?: Array<{ id: string; created_at: string; trigger_parameters?: Record<string, unknown> }>;
   };
-  for (const p of (json.items || []).slice(0, 12)) {
+
+  for (const p of (json.items || []).slice(0, 15)) {
     if (p.trigger_parameters?.build_id === buildId) {
       savePipelineMapping(buildId, { pipelineId: p.id, createdAt: p.created_at });
       return p.id;
     }
+
+    // Check full pipeline detail (some API responses omit trigger_parameters from the list endpoint)
+    try {
+      const detailRes = await fetch(`https://circleci.com/api/v2/pipeline/${p.id}`, {
+        headers: cciHeaders(cfg.token),
+      });
+      if (detailRes.ok) {
+        const detail = (await detailRes.json()) as {
+          trigger_parameters?: Record<string, unknown>;
+        };
+        if (detail.trigger_parameters?.build_id === buildId) {
+          savePipelineMapping(buildId, { pipelineId: p.id, createdAt: p.created_at });
+          return p.id;
+        }
+      }
+    } catch {
+      // continue to config/artifact fallback
+    }
+
+    // Check compiled pipeline config where << pipeline.parameters.build_id >> is substituted literally
+    try {
+      const cfgRes = await fetch(`https://circleci.com/api/v2/pipeline/${p.id}/config`, {
+        headers: cciHeaders(cfg.token),
+      });
+      if (cfgRes.ok) {
+        const cfgJson = (await cfgRes.json()) as { compiled?: string };
+        if (typeof cfgJson.compiled === 'string' && cfgJson.compiled.includes(buildId)) {
+          savePipelineMapping(buildId, { pipelineId: p.id, createdAt: p.created_at });
+          return p.id;
+        }
+      }
+    } catch {
+      // continue to artifact fallback
+    }
+
+    // Final fallback: match artifact path containing /<buildId>/
     try {
       const wfRes = await fetch(`https://circleci.com/api/v2/pipeline/${p.id}/workflow`, {
         headers: cciHeaders(cfg.token),
@@ -506,7 +543,7 @@ export async function pollCircleCiBuild(buildId: string): Promise<CircleCiPollRe
   const wfJson = (await wfRes.json()) as {
     items?: Array<{ id: string; name: string; status: string; created_at: string }>;
   };
-  const wf = (wfJson.items || [])[0];
+  const wf = (wfJson.items || []).find((w) => w.name === 'apqora-apk-build') || (wfJson.items || [])[0];
   if (!wf) {
     return {
       status: 'queued',
