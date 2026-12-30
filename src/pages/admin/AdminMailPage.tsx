@@ -612,19 +612,18 @@ export const AdminMailPage: React.FC = () => {
                   Environment Variable Keys
                 </h4>
                 <p>
-                  If you prefer configuring SMTP via hosting environment variables on your Node backend (<span className="font-mono">server.ts</span>), set:
+                  Configure these environment variables in your Vercel / Node backend settings so SMTP stays active permanently across restarts:
                 </p>
                 <div className="font-mono text-[11px] bg-white dark:bg-[#0F172A] border border-slate-200 dark:border-slate-800 rounded-lg p-3 space-y-0.5 text-slate-700 dark:text-slate-300">
-                  <div>SMTP_HOST</div>
-                  <div>SMTP_PORT</div>
-                  <div>SMTP_SECURE</div>
-                  <div>SMTP_USER</div>
-                  <div>SMTP_PASSWORD</div>
-                  <div>SMTP_FROM</div>
-                  <div>SMTP_FROM_NAME</div>
+                  <div>SMTP_HOST=smtp.gmail.com</div>
+                  <div>SMTP_PORT=465</div>
+                  <div>SMTP_SECURE=true</div>
+                  <div>SMTP_USER=hackifypro@gmail.com</div>
+                  <div>SMTP_PASS=your-16-char-app-password</div>
+                  <div>SMTP_FROM=&quot;APQORA &lt;hackifypro@gmail.com&gt;&quot;</div>
                 </div>
                 <p className="text-[11px] leading-relaxed">
-                  For Gmail, use a 16-character Google App Password (not your regular Gmail password). Static Vercel frontend hosting alone cannot send SMTP emails—connect <span className="font-mono">VITE_API_BASE_URL</span> to your running Node server.
+                  For Gmail, use a 16-character Google App Password (with 2-Step Verification enabled), and keep <span className="font-mono">SMTP_SECURE=true</span> for port 465 (or <span className="font-mono">false</span> for port 587). On Vercel serverless, Admin UI edits are stored temporarily and env vars are recommended for permanent persistence.
                 </p>
               </div>
             </div>

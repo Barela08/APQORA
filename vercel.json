@@ -1,4 +1,10 @@
 {
+  "functions": {
+    "api/index.ts": {
+      "maxDuration": 30,
+      "includeFiles": "firebase-applet-config.json"
+    }
+  },
   "headers": [
     {
       "source": "/(.*)",
@@ -11,6 +17,10 @@
     }
   ],
   "rewrites": [
+    {
+      "source": "/api/(.*)",
+      "destination": "/api/index"
+    },
     {
       "source": "/((?!api/).*)",
       "destination": "/index.html"

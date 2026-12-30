@@ -564,7 +564,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     if (!res.ok) {
       if (res.status === 404 && !isJson) {
         throw new Error(
-          'Backend API server (/api/*) is not running on this host. If deployed on Vercel, deploy server.ts on a Node host (Cloud Run/Render/Railway) and set VITE_API_BASE_URL.'
+          'Backend API endpoint (/api/*) is unavailable on this deployment. Redeploy with api/index.ts + vercel.json (or set VITE_API_BASE_URL to your backend host).'
         );
       }
       throw new Error(typeof data.error === 'string' ? data.error : `Request failed (${res.status})`);

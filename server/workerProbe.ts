@@ -5,6 +5,7 @@ import { promisify } from 'util';
 import type { EnvironmentProbeResult, IntegrationStatus } from '../src/lib/types';
 import { getFirebaseProjectId } from './firebaseAuth';
 import { getPublicSmtpStatus } from './mailer';
+import { ARTIFACTS_DIR } from './store';
 
 const execFileAsync = promisify(execFile);
 
@@ -26,7 +27,7 @@ async function probeBinary(
 }
 
 function measureArtifactStorage(): { fileCount: number; totalBytes: number } {
-  const dir = path.resolve(process.cwd(), 'data', 'artifacts');
+  const dir = ARTIFACTS_DIR;
   if (!fs.existsSync(dir)) return { fileCount: 0, totalBytes: 0 };
   let fileCount = 0;
   let totalBytes = 0;

@@ -8,8 +8,10 @@ import {
   consumeVerificationToken,
   createVerificationToken,
   escapeHtml,
+  getEffectiveSmtpConfig,
   getPublicSmtpStatus,
   isUserSmtpVerified,
+  parseFromAddress,
   saveSmtpSettings,
 } from './mailer';
 
@@ -112,5 +114,46 @@ test('verification tokens are single-use and mark the user as SMTP-verified', ()
     // Bad format rejected
     const bad = consumeVerificationToken('short');
     assert.equal(bad.ok, false);
+  });
+});
+
+test('parseFromAddress handles quoted Name <email> and plain emails', () => {
+  assert.deepEqual(parseFromAddress('"APQORA <hackifypro@gmail.com>"', 'fallback@example.com'), {
+    fromEmail: 'hackifypro@gmail.com',
+    fromName: 'APQORA',
+  });
+  assert.deepEqual(parseFromAddress('no-reply@hackifypro.com', 'fallback@example.com', 'APQORA'), {
+    fromEmail: 'no-reply@hackifypro.com',
+    fromName: 'APQORA',
+  });
+});
+
+test('getEffectiveSmtpConfig parses SMTP_PASS, quoted SMTP_FROM, and fixes port 465 secure flag', () => {
+  withTempDataDir(() => {
+    const keys = ['SMTP_HOST', 'SMTP_PORT', 'SMTP_SECURE', 'SMTP_USER', 'SMTP_PASS', 'SMTP_PASSWORD', 'SMTP_FROM'];
+    const backup: Record<string, string | undefined> = {};
+    for (const k of keys) backup[k] = process.env[k];
+    try {
+      process.env.SMTP_HOST = 'smtp.gmail.com';
+      process.env.SMTP_PORT = '465';
+      process.env.SMTP_SECURE = 'false';
+      process.env.SMTP_USER = 'hackifypro@gmail.com';
+      delete process.env.SMTP_PASSWORD;
+      process.env.SMTP_PASS = 'abcd efgh ijkl mnop';
+      process.env.SMTP_FROM = '"APQORA <hackifypro@gmail.com>"';
+
+      const cfg = getEffectiveSmtpConfig();
+      assert.equal(cfg.configured, true);
+      assert.equal(cfg.source, 'env');
+      assert.equal(cfg.port, 465);
+      assert.equal(cfg.secure, true);
+      assert.equal(cfg.fromName, 'APQORA');
+      assert.equal(cfg.fromEmail, 'hackifypro@gmail.com');
+    } finally {
+      for (const k of keys) {
+        if (backup[k] === undefined) delete process.env[k];
+        else process.env[k] = backup[k];
+      }
+    }
   });
 });

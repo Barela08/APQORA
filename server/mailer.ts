@@ -105,10 +105,45 @@ export function escapeHtml(input: string): string {
     .replace(/'/g, '&#39;');
 }
 
+function stripQuotes(value: string): string {
+  const trimmed = String(value || '').trim();
+  if (
+    (trimmed.startsWith('"') && trimmed.endsWith('"')) ||
+    (trimmed.startsWith("'") && trimmed.endsWith("'"))
+  ) {
+    return trimmed.slice(1, -1).trim();
+  }
+  return trimmed;
+}
+
+export function parseFromAddress(
+  rawFrom: string,
+  fallbackEmail: string,
+  fallbackName = DEFAULT_MAIL_FROM_NAME
+): { fromEmail: string; fromName: string } {
+  const cleaned = stripQuotes(rawFrom);
+  if (!cleaned) {
+    return { fromEmail: stripQuotes(fallbackEmail), fromName: stripQuotes(fallbackName) || DEFAULT_MAIL_FROM_NAME };
+  }
+  const match = cleaned.match(/^(.*?)<([^<>]+)>$/);
+  if (match) {
+    const parsedName = stripQuotes(match[1]).replace(/[\r\n"<>]/g, '').trim();
+    const parsedEmail = match[2].trim();
+    return {
+      fromEmail: parsedEmail || stripQuotes(fallbackEmail),
+      fromName: parsedName || stripQuotes(fallbackName) || DEFAULT_MAIL_FROM_NAME,
+    };
+  }
+  return {
+    fromEmail: cleaned,
+    fromName: stripQuotes(fallbackName) || DEFAULT_MAIL_FROM_NAME,
+  };
+}
+
 function parseBool(value: unknown, fallback = false): boolean {
   if (typeof value === 'boolean') return value;
   if (typeof value === 'string') {
-    const v = value.trim().toLowerCase();
+    const v = stripQuotes(value).toLowerCase();
     if (v === 'true' || v === '1' || v === 'yes') return true;
     if (v === 'false' || v === '0' || v === 'no') return false;
   }
@@ -116,7 +151,7 @@ function parseBool(value: unknown, fallback = false): boolean {
 }
 
 function parsePort(value: unknown, fallback = 587): number {
-  const n = Number(value);
+  const n = Number(stripQuotes(String(value ?? '')));
   if (!Number.isFinite(n) || n < 1 || n > 65535) return fallback;
   return Math.round(n);
 }
@@ -141,41 +176,53 @@ function loadStoredSmtp(): SmtpConfigStored | null {
 
 export function getEffectiveSmtpConfig(): EffectiveSmtpConfig {
   const stored = loadStoredSmtp();
-  const envHost = String(process.env.SMTP_HOST || '').trim();
+  const envHost = stripQuotes(String(process.env.SMTP_HOST || ''));
   const envPort = parsePort(process.env.SMTP_PORT, 587);
-  const envSecure =
+  const rawEnvSecure =
     process.env.SMTP_SECURE !== undefined && process.env.SMTP_SECURE !== ''
       ? parseBool(process.env.SMTP_SECURE, envPort === 465)
       : envPort === 465;
-  const envUser = String(process.env.SMTP_USER || '').trim();
-  const envPassword = String(process.env.SMTP_PASSWORD || process.env.SMTP_PASS || '');
-  const envFromRaw = String(process.env.SMTP_FROM || '').trim();
-  const envFromName =
-    String(process.env.SMTP_FROM_NAME || '').trim() || DEFAULT_MAIL_FROM_NAME;
+  // Port 465 always requires implicit SSL/TLS; auto-correct accidental SMTP_SECURE=false on 465
+  const envSecure = envPort === 465 ? true : envPort === 587 ? false : rawEnvSecure;
+  const envUser = stripQuotes(String(process.env.SMTP_USER || ''));
+  const envPassword = stripQuotes(String(process.env.SMTP_PASSWORD || process.env.SMTP_PASS || ''));
+  const envFromNameFallback =
+    stripQuotes(String(process.env.SMTP_FROM_NAME || '')) || DEFAULT_MAIL_FROM_NAME;
+  const parsedEnvFrom = parseFromAddress(
+    String(process.env.SMTP_FROM || ''),
+    envUser,
+    envFromNameFallback
+  );
 
   if (stored && stored.host) {
     const port = stored.port || envPort;
+    const secure = port === 465 ? true : stored.secure;
     const user = stored.user || '';
     const password = stored.password || '';
-    const fromEmail = stored.fromEmail || user || envFromRaw;
+    const parsedStoredFrom = parseFromAddress(
+      stored.fromEmail,
+      user || parsedEnvFrom.fromEmail,
+      stored.fromName || parsedEnvFrom.fromName
+    );
+    const fromEmail = parsedStoredFrom.fromEmail;
     const configured = Boolean(stored.host && fromEmail && (!user || password));
     return {
       configured,
       source: 'admin_panel',
       host: stored.host,
       port,
-      secure: stored.secure,
+      secure,
       user,
       password,
       fromEmail,
-      fromName: stored.fromName || envFromName,
+      fromName: parsedStoredFrom.fromName,
       updatedAt: stored.updatedAt,
       updatedBy: stored.updatedBy,
     };
   }
 
   if (envHost) {
-    const fromEmail = envFromRaw || envUser;
+    const fromEmail = parsedEnvFrom.fromEmail;
     const configured = Boolean(envHost && fromEmail && (!envUser || envPassword));
     return {
       configured,
@@ -186,7 +233,7 @@ export function getEffectiveSmtpConfig(): EffectiveSmtpConfig {
       user: envUser,
       password: envPassword,
       fromEmail,
-      fromName: envFromName,
+      fromName: parsedEnvFrom.fromName,
       updatedAt: null,
       updatedBy: null,
     };
