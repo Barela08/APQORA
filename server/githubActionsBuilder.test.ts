@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  computeProgressFromSteps,
   getGitHubActionsConfig,
   makeSignedGhToken,
   parseSignedGhToken,
@@ -91,4 +92,26 @@ test('prepareConfigForDispatch keeps small icons and strips oversized icons unde
   assert.equal(huge.iconOmitted, true);
   assert.equal(JSON.parse(huge.configJson).iconDataUrl, null);
   assert.ok(huge.configJson.length < 5_000);
+});
+
+test('computeProgressFromSteps maps workflow steps to white-label percentages without GitHub mentions', () => {
+  const early = computeProgressFromSteps([
+    { name: 'Validate build ID', status: 'completed', conclusion: 'success' },
+    { name: 'Setup OpenJDK 17', status: 'in_progress', conclusion: null },
+  ]);
+  assert.equal(early.progress, 28);
+  assert.ok(!/github|ubuntu|gradle/i.test(early.stageLabel));
+
+  const compiling = computeProgressFromSteps([
+    { name: 'Generate Kotlin/Gradle Android project', status: 'completed', conclusion: 'success' },
+    { name: 'Compile Android APK', status: 'in_progress', conclusion: null },
+  ]);
+  assert.equal(compiling.progress, 82);
+  assert.match(compiling.stageLabel, /compiling/i);
+  assert.ok(!/github|ubuntu|actions/i.test(compiling.stageLabel));
+
+  const done = computeProgressFromSteps([
+    { name: 'Upload compiled APK artifact', status: 'completed', conclusion: 'success' },
+  ]);
+  assert.equal(done.progress, 98);
 });

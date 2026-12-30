@@ -32,6 +32,8 @@ export interface GitHubBuildArtifactMetadata {
 
 export interface GitHubRunStatusResult {
   status: 'queued' | 'building' | 'completed' | 'failed' | 'cancelled';
+  progress: number;
+  stageLabel: string;
   ghRunId: number | null;
   ghRunUrl: string | null;
   conclusion: string | null;
@@ -49,6 +51,51 @@ export interface GitHubRunStatusResult {
     signingMode: 'release' | 'debug';
     metadata: GitHubBuildArtifactMetadata;
   };
+}
+
+export interface WorkflowJobStep {
+  name: string;
+  status: string;
+  conclusion: string | null;
+}
+
+const STEP_PROGRESS: Array<{ match: RegExp; inProgress: number; done: number; label: string }> = [
+  { match: /validate build id/i, inProgress: 12, done: 15, label: 'Initializing build…' },
+  { match: /checkout/i, inProgress: 16, done: 20, label: 'Preparing build workspace…' },
+  { match: /setup node/i, inProgress: 22, done: 26, label: 'Setting up environment…' },
+  { match: /setup openjdk/i, inProgress: 28, done: 34, label: 'Setting up compiler…' },
+  { match: /setup android sdk/i, inProgress: 36, done: 42, label: 'Loading Android SDK…' },
+  { match: /install android sdk/i, inProgress: 44, done: 52, label: 'Loading build tools…' },
+  { match: /setup gradle/i, inProgress: 54, done: 60, label: 'Preparing build engine…' },
+  { match: /install minimal/i, inProgress: 62, done: 66, label: 'Installing build helpers…' },
+  { match: /generate kotlin/i, inProgress: 68, done: 72, label: 'Generating Android project…' },
+  { match: /compile android apk/i, inProgress: 82, done: 92, label: 'Compiling & signing APK…' },
+  { match: /upload compiled apk/i, inProgress: 95, done: 98, label: 'Finalizing APK package…' },
+];
+
+export function computeProgressFromSteps(steps: WorkflowJobStep[]): {
+  progress: number;
+  stageLabel: string;
+} {
+  let progress = 12;
+  let stageLabel = 'Preparing build environment…';
+
+  for (const step of steps) {
+    const rule = STEP_PROGRESS.find((r) => r.match.test(step.name));
+    if (!rule) continue;
+    if (step.status === 'completed' && step.conclusion === 'success') {
+      if (rule.done > progress) {
+        progress = rule.done;
+        stageLabel = rule.label;
+      }
+    } else if (step.status === 'in_progress') {
+      progress = Math.max(progress, rule.inProgress);
+      stageLabel = rule.label;
+      break;
+    }
+  }
+
+  return { progress: Math.min(98, Math.max(5, progress)), stageLabel };
 }
 
 function logNow(level: BuildLogEntry['level'], stage: string, message: string): BuildLogEntry {
@@ -151,14 +198,14 @@ export async function dispatchGitHubActionsBuild(
   const { configJson, iconOmitted } = prepareConfigForDispatch(config);
   const logs: BuildLogEntry[] = [
     logNow('info', 'init', `Requested APK build for ${config.packageName} v${config.versionName} (${config.versionCode}).`),
-    logNow('info', 'worker', `Dispatching build to GitHub Actions (${cfg.repo} / ${cfg.workflow} @ ${cfg.ref})…`),
+    logNow('info', 'worker', 'Starting cloud APK build…'),
   ];
   if (iconOmitted) {
     logs.push(
       logNow(
         'warn',
         'branding',
-        'Uploaded PNG icon exceeded 40 KB dispatch limit; build will use the default vector launcher icon (use Export Source ZIP for large custom icons).'
+        'Uploaded PNG icon exceeded inline size limit; build will use the default launcher icon.'
       )
     );
   }
@@ -193,7 +240,7 @@ export async function dispatchGitHubActionsBuild(
     logNow(
       'info',
       'queue',
-      'Workflow dispatched! GitHub Actions is queuing an Ubuntu runner with OpenJDK 17, Gradle 8.7, and Android SDK 34 (typically takes 2–4 minutes).'
+      'Build queued. Compiling your Android APK…'
     )
   );
 
@@ -309,11 +356,13 @@ export async function pollGitHubActionsBuild(buildId: string): Promise<GitHubRun
   if (!cfg) {
     return {
       status: 'failed',
+      progress: 0,
+      stageLabel: 'Build service unavailable',
       ghRunId: null,
       ghRunUrl: null,
       conclusion: null,
-      logs: [logNow('error', 'worker', 'GitHub Actions builder is not configured (APQORA_GH_TOKEN / APQORA_GH_REPO missing).')],
-      errorMessage: 'GitHub Actions builder is not configured on this server.',
+      logs: [logNow('error', 'worker', 'Cloud build service is not configured on this server.')],
+      errorMessage: 'Cloud build service is not configured on this server.',
     };
   }
 
@@ -321,7 +370,7 @@ export async function pollGitHubActionsBuild(buildId: string): Promise<GitHubRun
   const runsRes = await fetch(runsUrl, { headers: ghHeaders(cfg.token) });
   if (!runsRes.ok) {
     const errText = await runsRes.text().catch(() => '');
-    throw new Error(`Failed to query GitHub Actions runs (HTTP ${runsRes.status}): ${errText.slice(0, 200)}`);
+    throw new Error(`Failed to query build status (HTTP ${runsRes.status}): ${errText.slice(0, 160)}`);
   }
 
   const runsData = (await runsRes.json()) as {
@@ -346,12 +395,12 @@ export async function pollGitHubActionsBuild(buildId: string): Promise<GitHubRun
   if (!run) {
     return {
       status: 'queued',
+      progress: 5,
+      stageLabel: 'Initializing build…',
       ghRunId: null,
-      ghRunUrl: `https://github.com/${cfg.repo}/actions/workflows/${cfg.workflow}`,
+      ghRunUrl: null,
       conclusion: null,
-      logs: [
-        logNow('info', 'queue', `Waiting for GitHub Actions to register run for ${buildId}…`),
-      ],
+      logs: [logNow('info', 'queue', 'Initializing build…')],
       errorMessage: null,
     };
   }
@@ -359,25 +408,45 @@ export async function pollGitHubActionsBuild(buildId: string): Promise<GitHubRun
   if (run.status === 'queued' || run.status === 'waiting' || run.status === 'pending' || run.status === 'requested') {
     return {
       status: 'queued',
+      progress: 10,
+      stageLabel: 'Preparing build environment…',
       ghRunId: run.id,
       ghRunUrl: run.html_url,
       conclusion: null,
-      logs: [
-        logNow('info', 'queue', `GitHub Actions run #${run.id} is queued (${run.status}).`),
-      ],
+      logs: [logNow('info', 'queue', 'Preparing build environment…')],
       errorMessage: null,
     };
   }
 
   if (run.status === 'in_progress') {
+    let progress = 25;
+    let stageLabel = 'Building your APK…';
+    try {
+      const jobsUrl = `https://api.github.com/repos/${encodeURIComponent(cfg.owner)}/${encodeURIComponent(cfg.repoName)}/actions/runs/${run.id}/jobs`;
+      const jobsRes = await fetch(jobsUrl, { headers: ghHeaders(cfg.token) });
+      if (jobsRes.ok) {
+        const jobsJson = (await jobsRes.json()) as {
+          jobs?: Array<{ steps?: WorkflowJobStep[] }>;
+        };
+        const steps = jobsJson.jobs?.[0]?.steps || [];
+        if (steps.length > 0) {
+          const computed = computeProgressFromSteps(steps);
+          progress = computed.progress;
+          stageLabel = computed.stageLabel;
+        }
+      }
+    } catch {
+      // keep safe default progress
+    }
+
     return {
       status: 'building',
+      progress,
+      stageLabel,
       ghRunId: run.id,
       ghRunUrl: run.html_url,
       conclusion: null,
-      logs: [
-        logNow('info', 'gradle', `Compiling Android APK on GitHub Actions runner (run #${run.id})…`),
-      ],
+      logs: [logNow('info', 'build', `${stageLabel} (${progress}%)`)],
       errorMessage: null,
     };
   }
@@ -385,24 +454,26 @@ export async function pollGitHubActionsBuild(buildId: string): Promise<GitHubRun
   if (run.conclusion === 'cancelled') {
     return {
       status: 'cancelled',
+      progress: 0,
+      stageLabel: 'Build cancelled',
       ghRunId: run.id,
       ghRunUrl: run.html_url,
       conclusion: run.conclusion,
-      logs: [logNow('warn', 'build', `GitHub Actions run #${run.id} was cancelled.`)],
-      errorMessage: 'Build was cancelled on GitHub Actions.',
+      logs: [logNow('warn', 'build', 'Build was cancelled.')],
+      errorMessage: 'Build was cancelled.',
     };
   }
 
   if (run.conclusion !== 'success') {
     return {
       status: 'failed',
+      progress: 0,
+      stageLabel: 'Build failed',
       ghRunId: run.id,
       ghRunUrl: run.html_url,
       conclusion: run.conclusion,
-      logs: [
-        logNow('error', 'build', `GitHub Actions run #${run.id} failed (${run.conclusion || 'unknown'}). Open the workflow logs for exact Gradle diagnostics.`),
-      ],
-      errorMessage: `APK compilation failed on GitHub Actions (${run.conclusion || 'failure'}). Check run logs: ${run.html_url}`,
+      logs: [logNow('error', 'build', 'APK compilation failed. Please try again.')],
+      errorMessage: 'APK compilation failed. Please retry the build.',
     };
   }
 
@@ -410,7 +481,7 @@ export async function pollGitHubActionsBuild(buildId: string): Promise<GitHubRun
   const artifactsUrl = `https://api.github.com/repos/${encodeURIComponent(cfg.owner)}/${encodeURIComponent(cfg.repoName)}/actions/runs/${run.id}/artifacts`;
   const artRes = await fetch(artifactsUrl, { headers: ghHeaders(cfg.token) });
   if (!artRes.ok) {
-    throw new Error(`Failed to list artifacts for run #${run.id} (HTTP ${artRes.status}).`);
+    throw new Error(`Failed to fetch build artifacts (HTTP ${artRes.status}).`);
   }
   const artJson = (await artRes.json()) as {
     artifacts?: Array<{ id: number; name: string; expired: boolean; size_in_bytes: number }>;
@@ -421,11 +492,13 @@ export async function pollGitHubActionsBuild(buildId: string): Promise<GitHubRun
   if (!targetArtifact) {
     return {
       status: 'failed',
+      progress: 0,
+      stageLabel: 'Artifact unavailable',
       ghRunId: run.id,
       ghRunUrl: run.html_url,
       conclusion: 'success',
-      logs: [logNow('error', 'artifact', 'Workflow succeeded, but the compiled APK artifact was missing or expired.')],
-      errorMessage: 'Compiled APK artifact is missing or expired on GitHub Actions.',
+      logs: [logNow('error', 'artifact', 'Compiled APK artifact was missing or expired.')],
+      errorMessage: 'Compiled APK artifact is missing or expired.',
     };
   }
 
@@ -447,12 +520,13 @@ export async function pollGitHubActionsBuild(buildId: string): Promise<GitHubRun
 
   return {
     status: 'completed',
+    progress: 100,
+    stageLabel: 'APK ready!',
     ghRunId: run.id,
     ghRunUrl: run.html_url,
     conclusion: 'success',
     logs: [
-      logNow('info', 'gradle', `GitHub Actions run #${run.id} finished successfully.`),
-      logNow('info', 'validation', `Verified genuine ${signingLabel} APK (manifest, classes.dex, signature block).`),
+      logNow('info', 'validation', `Verified genuine ${signingLabel} APK.`),
       logNow('info', 'artifact', `Ready: ${safeFilename} (${extracted.apkBuffer.byteLength} bytes).`),
       logNow('info', 'checksum', `SHA-256: ${extracted.sha256Checksum}`),
     ],

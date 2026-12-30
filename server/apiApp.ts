@@ -576,13 +576,10 @@ export function createApiApp() {
         };
         return res.status(202).json({
           build: queuedBuild,
-          buildProvider: 'github_actions',
-          ghRunUrl: `https://github.com/${dispatch.ghRepo}/actions/workflows/${dispatch.ghWorkflow}`,
           probe: {
             canCompileRealApk: probe.canCompileRealApk,
             canSignReleaseApk: probe.canSignReleaseApk,
             externalWorkerConfigured: true,
-            githubActionsConfigured: true,
           },
         });
       } catch (err) {
@@ -942,10 +939,9 @@ export function createApiApp() {
 
         return res.json({
           status: 'completed',
-          ghRunId: result.ghRunId,
-          ghRunUrl: result.ghRunUrl,
+          progress: 100,
+          stageLabel: 'APK ready!',
           signingMode: artifact.signingMode,
-          buildProvider: 'github_actions',
           logs: result.logs,
           errorMessage: null,
           artifact: {
@@ -967,16 +963,15 @@ export function createApiApp() {
 
       return res.json({
         status: result.status,
-        ghRunId: result.ghRunId,
-        ghRunUrl: result.ghRunUrl,
+        progress: result.progress,
+        stageLabel: result.stageLabel,
         signingMode: null,
-        buildProvider: 'github_actions',
         logs: result.logs,
         errorMessage: result.errorMessage,
       });
     } catch (err) {
       return res.status(502).json({
-        error: err instanceof Error ? err.message : 'Failed to poll GitHub Actions build status.',
+        error: err instanceof Error ? err.message : 'Unable to check build progress.',
       });
     }
   });

@@ -155,10 +155,9 @@ export const BuildDetailPage: React.FC = () => {
       }
       return (await res.json()) as {
         status: BuildRecord['status'] | 'unavailable';
-        ghRunId?: number | null;
-        ghRunUrl?: string | null;
+        progress?: number;
+        stageLabel?: string;
         signingMode?: 'release' | 'debug' | null;
-        buildProvider?: string;
         logs?: BuildRecord['logs'];
         errorMessage?: string | null;
         artifact?: {
@@ -181,7 +180,7 @@ export const BuildDetailPage: React.FC = () => {
     refetchInterval: (q) => {
       const s = q.state.data?.status;
       if (s === 'completed' || s === 'failed' || s === 'cancelled' || s === 'unavailable') return false;
-      return 8000;
+      return 6000;
     },
     retry: 1,
   });
@@ -223,6 +222,20 @@ export const BuildDetailPage: React.FC = () => {
     ['queued', 'building', 'pending', 'initializing', 'signing', 'validating'].includes(effectiveBuild!.status);
 
   const signingMode = liveStatus?.artifact?.signingMode ?? liveStatus?.signingMode ?? null;
+  const buildProgress = Math.min(
+    99,
+    Math.max(
+      5,
+      typeof liveStatus?.progress === 'number'
+        ? liveStatus.progress
+        : effectiveBuild?.status === 'building'
+        ? 35
+        : 8
+    )
+  );
+  const buildStageLabel =
+    liveStatus?.stageLabel ||
+    (effectiveBuild?.status === 'building' ? 'Building your APK…' : 'Preparing build environment…');
 
   const isRealSignedApk =
     effectiveBuild?.status === 'completed' &&
@@ -501,7 +514,7 @@ export const BuildDetailPage: React.FC = () => {
 
               {signingMode === 'debug' && (
                 <p className="text-xs text-amber-700 dark:text-amber-400 bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-900 rounded-lg px-3.5 py-2.5">
-                  This APK is debug-signed and installs directly on Android devices for testing. For Google Play Store uploads, add <span className="font-mono">APQORA_KEYSTORE_BASE64</span>, <span className="font-mono">APQORA_KEYSTORE_PASSWORD</span>, <span className="font-mono">APQORA_KEY_ALIAS</span>, and <span className="font-mono">APQORA_KEY_PASSWORD</span> to your GitHub repo Secrets.
+                  This APK is debug-signed and installs directly on Android devices for testing. Configure release signing keys on the server for Google Play Store uploads.
                 </p>
               )}
 
@@ -560,35 +573,39 @@ export const BuildDetailPage: React.FC = () => {
             </div>
           </div>
         ) : isCompilingInCloud && effectiveBuild ? (
-          /* Live GitHub Actions Cloud Compilation Progress Card */
-          <div className="rounded-xl border border-emerald-200 dark:border-emerald-900 bg-white dark:bg-[#0F172A] p-6 sm:p-7 space-y-5">
-            <div className="flex items-start gap-3.5">
-              <Loader2 className="w-6 h-6 text-emerald-600 shrink-0 mt-0.5 animate-spin" />
-              <div className="space-y-2 min-w-0">
-                <h2 className="text-lg font-display font-bold text-slate-900 dark:text-white">
-                  {effectiveBuild.status === 'queued'
-                    ? 'Queued — Compiling APK on GitHub Actions'
-                    : 'Building Real Android APK on GitHub Actions…'}
-                </h2>
-                <p className="text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
-                  Your Kotlin/Gradle project is compiling on a free Ubuntu runner (OpenJDK 17, Gradle 8.7, Android SDK 34). This usually takes 2–4 minutes and updates automatically every 8 seconds.
-                </p>
-                {liveStatus?.ghRunUrl && (
-                  <a
-                    href={liveStatus.ghRunUrl}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="inline-flex items-center gap-1.5 text-xs font-semibold text-emerald-700 dark:text-emerald-400 hover:underline"
-                  >
-                    <span>View Live GitHub Actions Logs</span>
-                    <ExternalLink className="w-3.5 h-3.5" />
-                  </a>
-                )}
+          /* Clean Minimal APK Build Loading Card (percentage + progress bar only) */
+          <div className="rounded-xl border border-emerald-200 dark:border-emerald-900/70 bg-white dark:bg-[#0F172A] px-6 py-12 sm:px-10 sm:py-16 flex flex-col items-center text-center space-y-6">
+            <div className="w-14 h-14 rounded-2xl bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-900 flex items-center justify-center">
+              <Loader2 className="w-7 h-7 text-emerald-600 dark:text-emerald-400 animate-spin" />
+            </div>
+
+            <div className="space-y-1.5">
+              <h2 className="text-xl font-display font-bold text-slate-900 dark:text-white">
+                Building {effectiveBuild.appName} APK…
+              </h2>
+              <p className="text-sm text-slate-500 dark:text-slate-400">
+                {buildStageLabel}
+              </p>
+            </div>
+
+            <div className="w-full max-w-md space-y-2.5">
+              <div className="flex items-center justify-between text-xs font-semibold">
+                <span className="text-slate-500 dark:text-slate-400">Progress</span>
+                <span className="font-mono text-base font-bold text-emerald-700 dark:text-emerald-400 tabular-nums">
+                  {buildProgress}%
+                </span>
+              </div>
+              <div className="w-full h-3 rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden">
+                <div
+                  className="h-full rounded-full bg-gradient-to-r from-emerald-500 to-teal-500 transition-all duration-700 ease-out"
+                  style={{ width: `${buildProgress}%` }}
+                />
               </div>
             </div>
+
             {statusQuery.isError && (
               <p className="text-xs text-red-600 dark:text-red-400">
-                Status poll error: {statusQuery.error instanceof Error ? statusQuery.error.message : 'Unable to reach server.'}
+                Unable to refresh progress. Retrying…
               </p>
             )}
           </div>
@@ -701,47 +718,49 @@ export const BuildDetailPage: React.FC = () => {
           </div>
         )}
 
-        {/* Build Logs */}
-        <section className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0F172A] overflow-hidden">
-          <div className="px-6 py-4 border-b border-slate-200 dark:border-slate-800">
-            <h2 className="text-sm font-display font-bold text-slate-900 dark:text-white">
-              Build Logs ({effectiveBuild?.logs?.length || 0})
-            </h2>
-          </div>
-          <div className="bg-slate-950 text-slate-200 font-mono text-xs p-4 space-y-2.5 sm:space-y-1.5 max-h-96 overflow-y-auto overflow-x-hidden">
-            {effectiveBuild?.logs && effectiveBuild.logs.length > 0 ? (
-              effectiveBuild.logs.map((entry, idx) => (
-                <div
-                  key={idx}
-                  className="flex flex-col sm:flex-row sm:items-start gap-1 sm:gap-3 border-b border-slate-800/70 sm:border-0 pb-2 sm:pb-0 last:border-0 last:pb-0"
-                >
-                  <div className="flex items-center gap-2.5 shrink-0">
-                    <span className="text-slate-500 tabular-nums">
-                      {entry.timestamp.slice(11, 19)}
+        {/* Build Logs (hidden while compiling so user only sees clean % progress) */}
+        {!isCompilingInCloud && (
+          <section className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0F172A] overflow-hidden">
+            <div className="px-6 py-4 border-b border-slate-200 dark:border-slate-800">
+              <h2 className="text-sm font-display font-bold text-slate-900 dark:text-white">
+                Build Logs ({effectiveBuild?.logs?.length || 0})
+              </h2>
+            </div>
+            <div className="bg-slate-950 text-slate-200 font-mono text-xs p-4 space-y-2.5 sm:space-y-1.5 max-h-96 overflow-y-auto overflow-x-hidden">
+              {effectiveBuild?.logs && effectiveBuild.logs.length > 0 ? (
+                effectiveBuild.logs.map((entry, idx) => (
+                  <div
+                    key={idx}
+                    className="flex flex-col sm:flex-row sm:items-start gap-1 sm:gap-3 border-b border-slate-800/70 sm:border-0 pb-2 sm:pb-0 last:border-0 last:pb-0"
+                  >
+                    <div className="flex items-center gap-2.5 shrink-0">
+                      <span className="text-slate-500 tabular-nums">
+                        {entry.timestamp.slice(11, 19)}
+                      </span>
+                      <span
+                        className={`uppercase w-11 ${
+                          entry.level === 'error'
+                            ? 'text-red-400'
+                            : entry.level === 'warn'
+                            ? 'text-amber-400'
+                            : 'text-emerald-400'
+                        }`}
+                      >
+                        {entry.level}
+                      </span>
+                      <span className="text-cyan-400">[{entry.stage}]</span>
+                    </div>
+                    <span className="break-words min-w-0 leading-relaxed text-slate-200">
+                      {entry.message}
                     </span>
-                    <span
-                      className={`uppercase w-11 ${
-                        entry.level === 'error'
-                          ? 'text-red-400'
-                          : entry.level === 'warn'
-                          ? 'text-amber-400'
-                          : 'text-emerald-400'
-                      }`}
-                    >
-                      {entry.level}
-                    </span>
-                    <span className="text-cyan-400">[{entry.stage}]</span>
                   </div>
-                  <span className="break-words min-w-0 leading-relaxed text-slate-200">
-                    {entry.message}
-                  </span>
-                </div>
-              ))
-            ) : (
-              <div className="text-slate-500">No log entries recorded.</div>
-            )}
-          </div>
-        </section>
+                ))
+              ) : (
+                <div className="text-slate-500">No log entries recorded.</div>
+              )}
+            </div>
+          </section>
+        )}
       </div>
     </DashboardLayout>
   );
