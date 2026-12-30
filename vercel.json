@@ -1,10 +1,4 @@
 {
-  "functions": {
-    "api/index.mjs": {
-      "maxDuration": 30,
-      "includeFiles": "firebase-applet-config.json"
-    }
-  },
   "headers": [
     {
       "source": "/(.*)",

@@ -95,26 +95,35 @@ interface SourceExportEntry {
 const ARTIFACT_INDEX_FILE = path.join(DATA_DIR, 'artifacts-index.json');
 const SOURCE_EXPORT_INDEX_FILE = path.join(DATA_DIR, 'source-exports-index.json');
 
-function ensureArtifactDirs(): void {
-  if (!fs.existsSync(DATA_DIR)) fs.mkdirSync(DATA_DIR, { recursive: true });
-  if (!fs.existsSync(ARTIFACTS_DIR)) fs.mkdirSync(ARTIFACTS_DIR, { recursive: true });
+function ensureArtifactDirs(): boolean {
+  try {
+    if (!fs.existsSync(DATA_DIR)) fs.mkdirSync(DATA_DIR, { recursive: true });
+    if (!fs.existsSync(ARTIFACTS_DIR)) fs.mkdirSync(ARTIFACTS_DIR, { recursive: true });
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 function readJsonFile<T>(filePath: string, fallback: T): T {
-  ensureArtifactDirs();
-  if (!fs.existsSync(filePath)) return fallback;
   try {
+    if (!fs.existsSync(filePath)) return fallback;
     return JSON.parse(fs.readFileSync(filePath, 'utf8')) as T;
   } catch {
     return fallback;
   }
 }
 
-function writeJsonAtomic(filePath: string, value: unknown): void {
-  ensureArtifactDirs();
-  const tmp = `${filePath}.${crypto.randomBytes(4).toString('hex')}.tmp`;
-  fs.writeFileSync(tmp, JSON.stringify(value, null, 2), 'utf8');
-  fs.renameSync(tmp, filePath);
+function writeJsonAtomic(filePath: string, value: unknown): boolean {
+  try {
+    if (!ensureArtifactDirs()) return false;
+    const tmp = `${filePath}.${crypto.randomBytes(4).toString('hex')}.tmp`;
+    fs.writeFileSync(tmp, JSON.stringify(value, null, 2), 'utf8');
+    fs.renameSync(tmp, filePath);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 function loadArtifactIndex(): Record<string, ArtifactIndexEntry> {
