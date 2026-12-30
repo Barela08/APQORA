@@ -1,0 +1,6 @@
+{
+  "name": "APQORA",
+  "description": "Turn Any Website Into an Android App. Production-oriented website-to-Android-APK builder platform by HackifyPro.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

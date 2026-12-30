@@ -1,0 +1,950 @@
+import crypto from 'crypto';
+import fs from 'fs';
+import path from 'path';
+import JSZip from 'jszip';
+import type { AppConfig, BuildLogEntry } from '../src/lib/types';
+import { PERMISSION_CATALOG } from '../src/lib/types';
+import { escapeXml } from '../src/lib/validation';
+import { ARTIFACTS_DIR } from './store';
+import { resolveSafeChildPath } from './security';
+
+export interface GeneratedProjectResult {
+  relativePath: string;
+  filename: string;
+  sizeBytes: number;
+  sha256Checksum: string;
+  generatedFiles: string[];
+  logs: BuildLogEntry[];
+}
+
+function logEntry(level: BuildLogEntry['level'], stage: string, message: string): BuildLogEntry {
+  return { timestamp: new Date().toISOString(), level, stage, message };
+}
+
+function sanitizeKotlinString(value: string): string {
+  return value.replace(/\\/g, '\\\\').replace(/"/g, '\\"').replace(/\n/g, '\\n').replace(/\r/g, '');
+}
+
+function buildManifestXml(config: AppConfig): string {
+  const selectedDefs = PERMISSION_CATALOG.filter((p) => config.permissions.includes(p.id));
+  const permissionLines = selectedDefs
+    .map((p) => {
+      if (p.id === 'file_access') {
+        return `    <uses-permission android:name="${p.androidPermission}" android:maxSdkVersion="32" />`;
+      }
+      return `    <uses-permission android:name="${p.androidPermission}" />`;
+    })
+    .join('\n');
+
+  const hardwareFeatures: string[] = [];
+  if (config.permissions.includes('camera')) {
+    hardwareFeatures.push('    <uses-feature android:name="android.hardware.camera" android:required="false" />');
+  }
+  if (config.permissions.includes('microphone')) {
+    hardwareFeatures.push('    <uses-feature android:name="android.hardware.microphone" android:required="false" />');
+  }
+  if (config.permissions.includes('location')) {
+    hardwareFeatures.push('    <uses-feature android:name="android.hardware.location.gps" android:required="false" />');
+  }
+
+  const orientationAttr =
+    config.orientation === 'portrait'
+      ? 'portrait'
+      : config.orientation === 'landscape'
+      ? 'landscape'
+      : 'unspecified';
+
+  const deepLinkIntent =
+    config.deepLinkScheme || config.deepLinkHost
+      ? `
+            <intent-filter android:autoVerify="true">
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="${escapeXml(config.deepLinkScheme || 'https')}"${
+          config.deepLinkHost ? ` android:host="${escapeXml(config.deepLinkHost)}"` : ''
+        } />
+            </intent-filter>`
+      : '';
+
+  const fcmService = config.pushNotificationsEnabled
+    ? `
+        <service
+            android:name=".ApqoraMessagingService"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="com.google.firebase.MESSAGING_EVENT" />
+            </intent-filter>
+        </service>`
+    : '';
+
+  return `<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+${permissionLines}
+${hardwareFeatures.length > 0 ? '\n' + hardwareFeatures.join('\n') : ''}
+
+    <application
+        android:allowBackup="false"
+        android:icon="@drawable/ic_launcher_foreground"
+        android:label="@string/app_name"
+        android:networkSecurityConfig="@xml/network_security_config"
+        android:roundIcon="@drawable/ic_launcher_foreground"
+        android:supportsRtl="true"
+        android:theme="@style/Theme.ApqoraApp"
+        android:usesCleartextTraffic="false">
+
+        <activity
+            android:name=".MainActivity"
+            android:configChanges="orientation|screenSize|keyboardHidden|uiMode"
+            android:exported="true"
+            android:launchMode="singleTop"
+            android:screenOrientation="${orientationAttr}">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>${deepLinkIntent}
+        </activity>
+
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="\${applicationId}.fileprovider"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/file_paths" />
+        </provider>${fcmService}
+    </application>
+</manifest>
+`;
+}
+
+function buildMainActivityKt(config: AppConfig): string {
+  const pkg = config.packageName;
+  const primaryOrigin = (() => {
+    try {
+      return new URL(config.websiteUrl).origin;
+    } catch {
+      return config.websiteUrl;
+    }
+  })();
+  const allowedOrigins = Array.from(
+    new Set([primaryOrigin, ...config.allowedOrigins.filter(Boolean)])
+  );
+  const originsKotlin = allowedOrigins.map((o) => `        "${sanitizeKotlinString(o)}"`).join(',\n');
+
+  const hasCamera = config.permissions.includes('camera');
+  const hasMic = config.permissions.includes('microphone');
+  const hasLocation = config.permissions.includes('location');
+  const hasNotifications = config.permissions.includes('notifications');
+
+  return `package ${pkg}
+
+import android.Manifest
+import android.annotation.SuppressLint
+import android.app.DownloadManager
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
+import android.net.Uri
+import android.net.http.SslError
+import android.os.Build
+import android.os.Bundle
+import android.os.Environment
+import android.view.View
+import android.webkit.GeolocationPermissions
+import android.webkit.PermissionRequest
+import android.webkit.SslErrorHandler
+import android.webkit.URLUtil
+import android.webkit.ValueCallback
+import android.webkit.WebChromeClient
+import android.webkit.WebResourceError
+import android.webkit.WebResourceRequest
+import android.webkit.WebSettings
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import android.widget.ProgressBar
+import android.widget.Toast
+import androidx.activity.OnBackPressedCallback
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.appcompat.app.AlertDialog
+import androidx.appcompat.app.AppCompatActivity
+import androidx.core.content.ContextCompat
+import androidx.swiperefreshlayout.widget.SwipeRefreshLayout
+
+/**
+ * Generated by APQORA — A product of HackifyPro.
+ * Preserves the original website inside a secure, origin-restricted Android WebView.
+ */
+class MainActivity : AppCompatActivity() {
+
+    private lateinit var webView: WebView
+    private lateinit var progressBar: ProgressBar
+    private lateinit var swipeRefresh: SwipeRefreshLayout
+
+    private val startUrl = "${sanitizeKotlinString(config.websiteUrl)}"
+    private val allowedOrigins = setOf(
+${originsKotlin}
+    )
+
+    private var filePathCallback: ValueCallback<Array<Uri>>? = null
+    private var pendingGeoCallback: GeolocationPermissions.Callback? = null
+    private var pendingGeoOrigin: String? = null
+    private var pendingWebPermissionRequest: PermissionRequest? = null
+
+    private val fileChooserLauncher = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        val uris = WebChromeClient.FileChooserParams.parseResult(result.resultCode, result.data)
+        filePathCallback?.onReceiveValue(uris)
+        filePathCallback = null
+    }
+
+    private val runtimePermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) { grants ->
+        pendingGeoCallback?.let { cb ->
+            val granted = grants[Manifest.permission.ACCESS_FINE_LOCATION] == true
+            cb.invoke(pendingGeoOrigin, granted, false)
+            pendingGeoCallback = null
+            pendingGeoOrigin = null
+        }
+        pendingWebPermissionRequest?.let { req ->
+            val allowed = mutableListOf<String>()
+            req.resources.forEach { res ->
+                when (res) {
+                    PermissionRequest.RESOURCE_VIDEO_CAPTURE ->
+                        if (${hasCamera} && hasPermission(Manifest.permission.CAMERA)) allowed.add(res)
+                    PermissionRequest.RESOURCE_AUDIO_CAPTURE ->
+                        if (${hasMic} && hasPermission(Manifest.permission.RECORD_AUDIO)) allowed.add(res)
+                }
+            }
+            if (allowed.isNotEmpty()) req.grant(allowed.toTypedArray()) else req.deny()
+            pendingWebPermissionRequest = null
+        }
+    }
+
+    @SuppressLint("SetJavaScriptEnabled")
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        setContentView(R.layout.activity_main)
+
+        webView = findViewById(R.id.apqora_webview)
+        progressBar = findViewById(R.id.apqora_progress)
+        swipeRefresh = findViewById(R.id.apqora_swipe_refresh)
+
+        swipeRefresh.isEnabled = ${config.pullToRefreshEnabled}
+        swipeRefresh.setOnRefreshListener {
+            if (isOnline()) webView.reload() else showOfflineScreen()
+        }
+
+        configureWebView()
+        setupBackNavigation()
+        maybeRequestNotificationPermission()
+
+        val initialUri = intent?.data?.toString()
+        val launchUrl = if (initialUri != null && isAllowedOrigin(initialUri)) initialUri else startUrl
+        if (isOnline()) webView.loadUrl(launchUrl) else showOfflineScreen()
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        val uri = intent.data?.toString()
+        if (uri != null && isAllowedOrigin(uri)) {
+            webView.loadUrl(uri)
+        }
+    }
+
+    private fun configureWebView() {
+        webView.settings.apply {
+            javaScriptEnabled = true
+            domStorageEnabled = true
+            databaseEnabled = true
+            allowFileAccess = false
+            allowContentAccess = ${config.fileUploadEnabled}
+            setSupportMultipleWindows(false)
+            mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
+            mediaPlaybackRequiresUserGesture = false
+            userAgentString = "\${userAgentString} APQORA-Android/${sanitizeKotlinString(config.versionName)}"
+        }
+
+        // Origin-restricted native bridge
+        webView.addJavascriptInterface(
+            ApqoraBridge(this, allowedOrigins, ${config.shareSheetEnabled}, ${config.permissions.includes('vibrate')}) {
+                webView.url
+            },
+            "ApqoraNative"
+        )
+
+        webView.webViewClient = object : WebViewClient() {
+            override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
+                val url = request?.url?.toString() ?: return true
+                if (!url.startsWith("https://") && !url.startsWith("http://")) {
+                    return try {
+                        startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+                        true
+                    } catch (_: Exception) {
+                        true
+                    }
+                }
+                if (isAllowedOrigin(url)) return false
+                return when ("${config.externalLinkHandling}") {
+                    "block" -> {
+                        Toast.makeText(this@MainActivity, "External link blocked by app policy.", Toast.LENGTH_SHORT).show()
+                        true
+                    }
+                    "system_browser" -> {
+                        startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+                        true
+                    }
+                    else -> false
+                }
+            }
+
+            override fun onReceivedSslError(view: WebView?, handler: SslErrorHandler?, error: SslError?) {
+                // Fail closed on SSL errors — never proceed past invalid certificates
+                handler?.cancel()
+                showOfflineScreen()
+            }
+
+            override fun onReceivedError(view: WebView?, request: WebResourceRequest?, error: WebResourceError?) {
+                if (request?.isForMainFrame == true) {
+                    showOfflineScreen()
+                }
+            }
+
+            override fun onPageFinished(view: WebView?, url: String?) {
+                progressBar.visibility = View.GONE
+                swipeRefresh.isRefreshing = false
+            }
+        }
+
+        webView.webChromeClient = object : WebChromeClient() {
+            override fun onProgressChanged(view: WebView?, newProgress: Int) {
+                if ("${config.loadingIndicator}" == "progress_bar") {
+                    progressBar.visibility = if (newProgress < 100) View.VISIBLE else View.GONE
+                    progressBar.progress = newProgress
+                } else {
+                    progressBar.visibility = View.GONE
+                }
+            }
+
+            override fun onShowFileChooser(
+                webView: WebView?,
+                callback: ValueCallback<Array<Uri>>?,
+                params: FileChooserParams?
+            ): Boolean {
+                if (!${config.fileUploadEnabled}) return false
+                filePathCallback?.onReceiveValue(null)
+                filePathCallback = callback
+                return try {
+                    val intent = params?.createIntent() ?: return false
+                    fileChooserLauncher.launch(intent)
+                    true
+                } catch (_: Exception) {
+                    filePathCallback = null
+                    false
+                }
+            }
+
+            override fun onGeolocationPermissionsShowPrompt(origin: String?, callback: GeolocationPermissions.Callback?) {
+                if (!${hasLocation} || origin == null || !isAllowedOrigin(origin)) {
+                    callback?.invoke(origin, false, false)
+                    return
+                }
+                if (hasPermission(Manifest.permission.ACCESS_FINE_LOCATION)) {
+                    callback?.invoke(origin, true, false)
+                } else {
+                    pendingGeoOrigin = origin
+                    pendingGeoCallback = callback
+                    runtimePermissionLauncher.launch(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION))
+                }
+            }
+
+            override fun onPermissionRequest(request: PermissionRequest?) {
+                val req = request ?: return
+                val origin = req.origin?.toString() ?: ""
+                if (!isAllowedOrigin(origin)) {
+                    req.deny()
+                    return
+                }
+                val needed = mutableListOf<String>()
+                req.resources.forEach { r ->
+                    if (r == PermissionRequest.RESOURCE_VIDEO_CAPTURE && ${hasCamera} && !hasPermission(Manifest.permission.CAMERA)) {
+                        needed.add(Manifest.permission.CAMERA)
+                    }
+                    if (r == PermissionRequest.RESOURCE_AUDIO_CAPTURE && ${hasMic} && !hasPermission(Manifest.permission.RECORD_AUDIO)) {
+                        needed.add(Manifest.permission.RECORD_AUDIO)
+                    }
+                }
+                if (needed.isEmpty()) {
+                    val granted = req.resources.filter { r ->
+                        (r == PermissionRequest.RESOURCE_VIDEO_CAPTURE && ${hasCamera} && hasPermission(Manifest.permission.CAMERA)) ||
+                        (r == PermissionRequest.RESOURCE_AUDIO_CAPTURE && ${hasMic} && hasPermission(Manifest.permission.RECORD_AUDIO))
+                    }
+                    if (granted.isNotEmpty()) req.grant(granted.toTypedArray()) else req.deny()
+                } else {
+                    pendingWebPermissionRequest = req
+                    runtimePermissionLauncher.launch(needed.toTypedArray())
+                }
+            }
+        }
+
+        if (${config.fileDownloadEnabled}) {
+            webView.setDownloadListener { url, userAgent, contentDisposition, mimeType, _ ->
+                if (!isAllowedOrigin(url) && !url.startsWith("https://")) return@setDownloadListener
+                val req = DownloadManager.Request(Uri.parse(url)).apply {
+                    setMimeType(mimeType)
+                    addRequestHeader("User-Agent", userAgent)
+                    setTitle(URLUtil.guessFileName(url, contentDisposition, mimeType))
+                    setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
+                    setDestinationInExternalPublicDir(
+                        Environment.DIRECTORY_DOWNLOADS,
+                        URLUtil.guessFileName(url, contentDisposition, mimeType)
+                    )
+                }
+                val dm = getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
+                dm.enqueue(req)
+                Toast.makeText(this, "Downloading file…", Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
+    private fun setupBackNavigation() {
+        onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
+            override fun handleOnBackPressed() {
+                when ("${config.backButtonBehavior}") {
+                    "confirm_exit" -> {
+                        if (webView.canGoBack()) {
+                            webView.goBack()
+                        } else {
+                            AlertDialog.Builder(this@MainActivity)
+                                .setTitle(getString(R.string.app_name))
+                                .setMessage("Exit the application?")
+                                .setPositiveButton("Exit") { _, _ -> finish() }
+                                .setNegativeButton("Stay", null)
+                                .show()
+                        }
+                    }
+                    "reload_home" -> {
+                        if (webView.url != startUrl) webView.loadUrl(startUrl) else finish()
+                    }
+                    else -> {
+                        if (webView.canGoBack()) webView.goBack() else finish()
+                    }
+                }
+            }
+        })
+    }
+
+    private fun maybeRequestNotificationPermission() {
+        if (${hasNotifications} && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            if (!hasPermission(Manifest.permission.POST_NOTIFICATIONS)) {
+                runtimePermissionLauncher.launch(arrayOf(Manifest.permission.POST_NOTIFICATIONS))
+            }
+        }
+    }
+
+    private fun isAllowedOrigin(url: String): Boolean {
+        return try {
+            val uri = Uri.parse(url)
+            val origin = "\${uri.scheme}://\${uri.host}\${if (uri.port != -1 && uri.port != 443 && uri.port != 80) ":\${uri.port}" else ""}"
+            allowedOrigins.contains(origin)
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun isOnline(): Boolean {
+        val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+        val network = cm.activeNetwork ?: return false
+        val caps = cm.getNetworkCapabilities(network) ?: return false
+        return caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+    }
+
+    private fun showOfflineScreen() {
+        swipeRefresh.isRefreshing = false
+        progressBar.visibility = View.GONE
+        webView.loadUrl("file:///android_asset/offline.html")
+    }
+
+    private fun hasPermission(permission: String): Boolean {
+        return ContextCompat.checkSelfPermission(this, permission) == PackageManager.PERMISSION_GRANTED
+    }
+}
+`;
+}
+
+function buildBridgeKt(pkg: string): string {
+  return `package ${pkg}
+
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.os.Build
+import android.os.VibrationEffect
+import android.os.Vibrator
+import android.webkit.JavascriptInterface
+
+/**
+ * Origin-restricted JavaScript bridge generated by APQORA (HackifyPro).
+ * Rejects calls from untrusted origins.
+ */
+class ApqoraBridge(
+    private val context: Context,
+    private val allowedOrigins: Set<String>,
+    private val shareEnabled: Boolean,
+    private val vibrateEnabled: Boolean,
+    private val currentUrlProvider: () -> String?
+) {
+    private fun isOriginTrusted(): Boolean {
+        val current = currentUrlProvider() ?: return false
+        return try {
+            val uri = Uri.parse(current)
+            val origin = "\${uri.scheme}://\${uri.host}\${if (uri.port != -1 && uri.port != 443 && uri.port != 80) ":\${uri.port}" else ""}"
+            allowedOrigins.contains(origin)
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    @JavascriptInterface
+    fun shareText(title: String, text: String, url: String): Boolean {
+        if (!shareEnabled || !isOriginTrusted()) return false
+        val intent = Intent(Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            putExtra(Intent.EXTRA_SUBJECT, title.take(120))
+            putExtra(Intent.EXTRA_TEXT, "$text $url".trim().take(2000))
+        }
+        val chooser = Intent.createChooser(intent, title.take(60))
+        chooser.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        context.startActivity(chooser)
+        return true
+    }
+
+    @JavascriptInterface
+    fun vibrate(durationMs: Long): Boolean {
+        if (!vibrateEnabled || !isOriginTrusted()) return false
+        val clamped = durationMs.coerceIn(10L, 400L)
+        @Suppress("DEPRECATION")
+        val vibrator = context.getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator ?: return false
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            vibrator.vibrate(VibrationEffect.createOneShot(clamped, VibrationEffect.DEFAULT_AMPLITUDE))
+        } else {
+            @Suppress("DEPRECATION")
+            vibrator.vibrate(clamped)
+        }
+        return true
+    }
+}
+`;
+}
+
+function buildFcmServiceKt(pkg: string): string {
+  return `package ${pkg}
+
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.content.Context
+import android.os.Build
+import androidx.core.app.NotificationCompat
+import com.google.firebase.messaging.FirebaseMessagingService
+import com.google.firebase.messaging.RemoteMessage
+
+/**
+ * Generated by APQORA (HackifyPro).
+ * Requires google-services.json in app/ and configured FCM backend sender.
+ */
+class ApqoraMessagingService : FirebaseMessagingService() {
+
+    override fun onMessageReceived(message: RemoteMessage) {
+        val title = message.notification?.title ?: getString(R.string.app_name)
+        val body = message.notification?.body ?: return
+        val channelId = "apqora_default"
+        val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val channel = NotificationChannel(channelId, "App Notifications", NotificationManager.IMPORTANCE_DEFAULT)
+            manager.createNotificationChannel(channel)
+        }
+
+        val notification = NotificationCompat.Builder(this, channelId)
+            .setSmallIcon(R.drawable.ic_launcher_foreground)
+            .setContentTitle(title)
+            .setContentText(body)
+            .setAutoCancel(true)
+            .build()
+
+        manager.notify(System.currentTimeMillis().toInt(), notification)
+    }
+}
+`;
+}
+
+function buildOfflineHtml(config: AppConfig): string {
+  const safeName = escapeXml(config.appName);
+  const safeMessage = escapeXml(
+    config.offlineMessage || 'Please check your internet connection and tap retry to reload.'
+  );
+  const safeUrl = escapeXml(config.websiteUrl);
+  return `<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Offline — ${safeName}</title>
+  <style>
+    body { margin: 0; font-family: system-ui, -apple-system, sans-serif; background: #0f172a; color: #f8fafc; min-height: 100vh; display: flex; align-items: center; justify-content: center; padding: 24px; }
+    .card { max-width: 360px; width: 100%; border: 1px solid #1e293b; background: #111827; border-radius: 16px; padding: 28px; text-align: center; }
+    h1 { font-size: 20px; margin: 0 0 8px; }
+    p { font-size: 14px; color: #94a3b8; line-height: 1.5; margin: 0 0 20px; }
+    a { display: inline-block; background: #059669; color: #ffffff; text-decoration: none; font-weight: 600; font-size: 14px; padding: 12px 24px; border-radius: 10px; }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <h1>Connection Lost</h1>
+    <p>${safeMessage}</p>
+    <a href="${safeUrl}">Retry Connection</a>
+  </div>
+</body>
+</html>
+`;
+}
+
+export async function generateAndroidProjectZip(
+  buildId: string,
+  config: AppConfig
+): Promise<GeneratedProjectResult> {
+  const logs: BuildLogEntry[] = [];
+  logs.push(logEntry('info', 'init', `Preparing isolated workspace for ${config.packageName} (${config.versionName}+${config.versionCode})`));
+
+  const zip = new JSZip();
+  const pkgPath = config.packageName.replace(/\./g, '/');
+  const rootName = config.packageName.replace(/\./g, '-');
+  const root = zip.folder(rootName);
+  if (!root) throw new Error('Failed to initialize ZIP archive root.');
+
+  const primaryHost = (() => {
+    try {
+      return new URL(config.websiteUrl).hostname;
+    } catch {
+      return 'example.com';
+    }
+  })();
+
+  const files: Record<string, string> = {
+    'settings.gradle.kts': `pluginManagement {
+    repositories {
+        google()
+        mavenCentral()
+        gradlePluginPortal()
+    }
+}
+dependencyResolutionManagement {
+    repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+    repositories {
+        google()
+        mavenCentral()
+    }
+}
+rootProject.name = "${sanitizeKotlinString(config.appName)}"
+include(":app")
+`,
+    'build.gradle.kts': `plugins {
+    id("com.android.application") version "8.4.2" apply false
+    id("org.jetbrains.kotlin.android") version "1.9.24" apply false
+}
+`,
+    'gradle.properties': `org.gradle.jvmargs=-Xmx2048m -Dfile.encoding=UTF-8
+android.useAndroidX=true
+android.nonTransitiveRClass=true
+kotlin.code.style=official
+`,
+    'app/build.gradle.kts': `plugins {
+    id("com.android.application")
+    id("org.jetbrains.kotlin.android")
+}
+
+android {
+    namespace = "${config.packageName}"
+    compileSdk = 34
+
+    defaultConfig {
+        applicationId = "${config.packageName}"
+        minSdk = 24
+        targetSdk = 34
+        versionCode = ${config.versionCode}
+        versionName = "${sanitizeKotlinString(config.versionName)}"
+    }
+
+    signingConfigs {
+        create("release") {
+            val keystorePath = System.getenv("APQORA_KEYSTORE_PATH")
+            if (!keystorePath.isNullOrBlank()) {
+                storeFile = file(keystorePath)
+                storePassword = System.getenv("APQORA_KEYSTORE_PASSWORD")
+                keyAlias = System.getenv("APQORA_KEY_ALIAS")
+                keyPassword = System.getenv("APQORA_KEY_PASSWORD")
+            }
+        }
+    }
+
+    buildTypes {
+        release {
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+            if (!System.getenv("APQORA_KEYSTORE_PATH").isNullOrBlank()) {
+                signingConfig = signingConfigs.getByName("release")
+            }
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+    }
+    kotlinOptions {
+        jvmTarget = "17"
+    }
+}
+
+dependencies {
+    implementation("androidx.core:core-ktx:1.13.1")
+    implementation("androidx.appcompat:appcompat:1.7.0")
+    implementation("androidx.activity:activity-ktx:1.9.0")
+    implementation("androidx.swiperefreshlayout:swiperefreshlayout:1.1.0")
+    implementation("com.google.android.material:material:1.12.0")${
+      config.pushNotificationsEnabled
+        ? '\n    implementation(platform("com.google.firebase:firebase-bom:33.1.2"))\n    implementation("com.google.firebase:firebase-messaging-ktx")'
+        : ''
+    }
+}
+`,
+    'app/proguard-rules.pro': `-keepclassmembers class ${config.packageName}.ApqoraBridge {
+    @android.webkit.JavascriptInterface <methods>;
+}
+`,
+    'app/src/main/AndroidManifest.xml': buildManifestXml(config),
+    [`app/src/main/java/${pkgPath}/MainActivity.kt`]: buildMainActivityKt(config),
+    [`app/src/main/java/${pkgPath}/ApqoraBridge.kt`]: buildBridgeKt(config.packageName),
+    'app/src/main/res/layout/activity_main.xml': `<?xml version="1.0" encoding="utf-8"?>
+<androidx.swiperefreshlayout.widget.SwipeRefreshLayout
+    xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/apqora_swipe_refresh"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent">
+
+    <FrameLayout
+        android:layout_width="match_parent"
+        android:layout_height="match_parent">
+
+        <WebView
+            android:id="@+id/apqora_webview"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent" />
+
+        <ProgressBar
+            android:id="@+id/apqora_progress"
+            style="?android:attr/progressBarStyleHorizontal"
+            android:layout_width="match_parent"
+            android:layout_height="3dp"
+            android:indeterminate="false"
+            android:max="100"
+            android:progressTint="@color/apqora_accent"
+            android:visibility="gone" />
+    </FrameLayout>
+</androidx.swiperefreshlayout.widget.SwipeRefreshLayout>
+`,
+    'app/src/main/res/values/strings.xml': `<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">${escapeXml(config.appName)}</string>
+</resources>
+`,
+    'app/src/main/res/values/colors.xml': `<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="apqora_status_bar">${escapeXml(config.statusBarColor || '#0F172A')}</color>
+    <color name="apqora_nav_bar">${escapeXml(config.navigationBarColor || '#0F172A')}</color>
+    <color name="apqora_accent">#059669</color>
+    <color name="apqora_splash_bg">${escapeXml(config.splashBgColor || '#0F172A')}</color>
+</resources>
+`,
+    'app/src/main/res/values/themes.xml': `<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.ApqoraApp" parent="Theme.Material3.DayNight.NoActionBar">
+        <item name="android:statusBarColor">@color/apqora_status_bar</item>
+        <item name="android:navigationBarColor">@color/apqora_nav_bar</item>
+        <item name="android:windowLightStatusBar">${config.statusBarStyle === 'dark'}</item>
+        <item name="android:windowBackground">@color/apqora_splash_bg</item>
+    </style>
+</resources>
+`,
+    'app/src/main/res/xml/network_security_config.xml': `<?xml version="1.0" encoding="utf-8"?>
+<network-security-config>
+    <base-config cleartextTrafficPermitted="false">
+        <trust-anchors>
+            <certificates src="system" />
+        </trust-anchors>
+    </base-config>
+    <domain-config cleartextTrafficPermitted="false">
+        <domain includeSubdomains="true">${escapeXml(primaryHost)}</domain>
+    </domain-config>
+</network-security-config>
+`,
+    'app/src/main/res/xml/file_paths.xml': `<?xml version="1.0" encoding="utf-8"?>
+<paths>
+    <external-path name="downloads" path="Download/" />
+    <cache-path name="cache" path="/" />
+</paths>
+`,
+    'app/src/main/res/drawable/ic_launcher_foreground.xml': `<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="64"
+    android:viewportHeight="64">
+    <path android:fillColor="#0F172A" android:pathData="M0,0h64v64h-64z"/>
+    <path android:fillColor="#059669" android:pathData="M31.4,13 L13,49 L23.2,49 L31.4,31.8 L29.1,26.8 Z"/>
+    <path android:fillColor="#1E293B" android:pathData="M32.6,13 L30.2,26.2 L36.2,38.6 L41.8,49 L51,49 Z"/>
+    <path android:fillColor="#00A66C" android:pathData="M18.6,38.5 L32.2,29.6 L38.2,35.8 L26.8,39.2 L22.2,49 L13,49 Z"/>
+    <path android:fillColor="#06B6D4" android:pathData="M32.2,21.8 L27.4,31.6 L35.4,27.2 Z"/>
+    <path android:fillColor="#E2E8F0" android:pathData="M39.2,40.4 L34.6,43.2 L38.6,49 L46.8,49 Z"/>
+</vector>
+`,
+    'app/src/main/assets/offline.html': buildOfflineHtml(config),
+    '.github/workflows/build-apk.yml': `name: Build Signed Android APK
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@v3
+      - uses: gradle/actions/setup-gradle@v3
+        with:
+          gradle-version: '8.7'
+      - name: Build release APK
+        env:
+          APQORA_KEYSTORE_PATH: \${{ secrets.APQORA_KEYSTORE_PATH }}
+          APQORA_KEYSTORE_PASSWORD: \${{ secrets.APQORA_KEYSTORE_PASSWORD }}
+          APQORA_KEY_ALIAS: \${{ secrets.APQORA_KEY_ALIAS }}
+          APQORA_KEY_PASSWORD: \${{ secrets.APQORA_KEY_PASSWORD }}
+        run: gradle assembleRelease
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${rootName}-release-apk
+          path: app/build/outputs/apk/release/*.apk
+`,
+    'BUILD_INSTRUCTIONS.md': `# ${config.appName} — Android Kotlin Project
+
+Generated by **APQORA** (A product of **HackifyPro**).
+
+- **Website URL**: ${config.websiteUrl}
+- **Package Name**: ${config.packageName}
+- **Version**: ${config.versionName} (code ${config.versionCode})
+- **Selected Permissions**: ${config.permissions.join(', ')}
+
+## Build on Linux / macOS / Windows (Android Studio or CLI)
+
+1. Install **OpenJDK 17**, **Gradle 8.7+**, and **Android SDK Build-Tools 34.0.0**.
+2. Open this folder in Android Studio or set \`ANDROID_SDK_ROOT\`.
+3. Create a release keystore (never commit it):
+   \`\`\`bash
+   keytool -genkey -v -keystore release.jks -keyalg RSA -keysize 2048 -validity 10000 -alias mykey
+   \`\`\`
+4. Export signing environment variables:
+   \`\`\`bash
+   export APQORA_KEYSTORE_PATH=/secure/path/release.jks
+   export APQORA_KEYSTORE_PASSWORD=...
+   export APQORA_KEY_ALIAS=mykey
+   export APQORA_KEY_PASSWORD=...
+   \`\`\`
+5. Compile the release APK:
+   \`\`\`bash
+   gradle assembleRelease
+   \`\`\`
+6. Output APK will be generated at \`app/build/outputs/apk/release/app-release.apk\`.
+
+## Push Notifications (if enabled)
+Place your \`google-services.json\` inside \`app/\` and apply the \`com.google.gms.google-services\` plugin before running Gradle.
+`,
+    'apqora.config.json': JSON.stringify(
+      {
+        generator: 'APQORA by HackifyPro',
+        generatedAt: new Date().toISOString(),
+        config: {
+          ...config,
+          iconDataUrl: config.iconDataUrl ? '[embedded-in-res]' : null,
+        },
+      },
+      null,
+      2
+    ),
+  };
+
+  if (config.pushNotificationsEnabled) {
+    files[`app/src/main/java/${pkgPath}/ApqoraMessagingService.kt`] = buildFcmServiceKt(config.packageName);
+    logs.push(logEntry('info', 'configure', 'Included ApqoraMessagingService.kt for Firebase Cloud Messaging.'));
+  }
+
+  for (const [filePath, content] of Object.entries(files)) {
+    root.file(filePath, content);
+  }
+
+  // Embed user-uploaded app icon if supplied as safe image data URL
+  if (config.iconDataUrl && config.iconDataUrl.startsWith('data:image/png;base64,')) {
+    const base64Data = config.iconDataUrl.split(',')[1];
+    if (base64Data && base64Data.length < 2_500_000) {
+      root.file('app/src/main/res/drawable-nodpi/apqora_custom_icon.png', Buffer.from(base64Data, 'base64'));
+      logs.push(logEntry('info', 'branding', 'Embedded uploaded PNG app icon into res/drawable-nodpi/.'));
+    }
+  }
+
+  logs.push(logEntry('info', 'manifest', `Applied ${config.permissions.length} explicit Android permission(s).`));
+  logs.push(logEntry('info', 'security', 'Configured SSL fail-closed WebViewClient, mixed-content block, and origin-restricted JS bridge.'));
+  logs.push(logEntry('info', 'packaging', `Compressing ${Object.keys(files).length} generated Kotlin/Gradle project files into ZIP archive...`));
+
+  const zipBuffer = await zip.generateAsync({ type: 'nodebuffer', compression: 'DEFLATE', compressionOptions: { level: 6 } });
+  const sha256Checksum = crypto.createHash('sha256').update(zipBuffer).digest('hex');
+
+  const safeSlug = config.packageName.replace(/[^a-z0-9._-]/gi, '_');
+  const filename = `${safeSlug}-v${config.versionName}-c${config.versionCode}-android-project.zip`;
+  const relativePath = path.join(buildId, filename);
+  const fullPath = resolveSafeChildPath(ARTIFACTS_DIR, relativePath);
+  if (!fullPath) {
+    throw new Error('Unsafe artifact path rejected.');
+  }
+
+  fs.mkdirSync(path.dirname(fullPath), { recursive: true });
+  fs.writeFileSync(fullPath, zipBuffer);
+
+  logs.push(logEntry('info', 'artifact', `Generated ${filename} (${zipBuffer.byteLength} bytes).`));
+  logs.push(logEntry('info', 'checksum', `SHA-256: ${sha256Checksum}`));
+  logs.push(
+    logEntry(
+      'warn',
+      'worker',
+      'Android SDK / Gradle / signing keystore are not installed on this server. Real Kotlin/Gradle project ZIP is ready for download and local or CI APK compilation (.github/workflows/build-apk.yml).'
+    )
+  );
+
+  return {
+    relativePath,
+    filename,
+    sizeBytes: zipBuffer.byteLength,
+    sha256Checksum,
+    generatedFiles: Object.keys(files),
+    logs,
+  };
+}

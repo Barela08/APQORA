@@ -1,0 +1,144 @@
+{
+  "users": [],
+  "plans": [
+    {
+      "id": "free",
+      "name": "Free",
+      "tagline": "For evaluating APQORA on a single website",
+      "priceMonthlyUsd": 0,
+      "priceYearlyUsd": 0,
+      "currency": "USD",
+      "maxApps": 1,
+      "maxBuildsPerMonth": 3,
+      "isPublic": true,
+      "isActive": true,
+      "features": {
+        "customBranding": false,
+        "customSplash": false,
+        "advancedPermissions": false,
+        "pushNotifications": false,
+        "deepLinks": false,
+        "priorityQueue": false,
+        "teamAccess": false,
+        "dedicatedWorker": false,
+        "versionHistory": true
+      },
+      "highlights": [
+        "1 Android application",
+        "3 builds per month",
+        "Standard WebView permissions",
+        "Permanent download link & QR code"
+      ],
+      "updatedAt": "2026-12-30T08:44:34.255Z"
+    },
+    {
+      "id": "pro",
+      "name": "Pro",
+      "tagline": "For founders and product teams shipping live apps",
+      "priceMonthlyUsd": 29,
+      "priceYearlyUsd": 290,
+      "currency": "USD",
+      "maxApps": 10,
+      "maxBuildsPerMonth": 50,
+      "isPublic": true,
+      "isActive": true,
+      "features": {
+        "customBranding": true,
+        "customSplash": true,
+        "advancedPermissions": true,
+        "pushNotifications": true,
+        "deepLinks": true,
+        "priorityQueue": true,
+        "teamAccess": false,
+        "dedicatedWorker": false,
+        "versionHistory": true
+      },
+      "highlights": [
+        "Up to 10 Android applications",
+        "50 builds per month",
+        "Camera, Microphone, Location & Push permissions",
+        "Custom app icon, splash screen & deep links"
+      ],
+      "updatedAt": "2026-12-30T08:44:34.255Z"
+    },
+    {
+      "id": "business",
+      "name": "Business",
+      "tagline": "For agencies and multi-brand organizations",
+      "priceMonthlyUsd": 79,
+      "priceYearlyUsd": 790,
+      "currency": "USD",
+      "maxApps": 50,
+      "maxBuildsPerMonth": 250,
+      "isPublic": true,
+      "isActive": true,
+      "features": {
+        "customBranding": true,
+        "customSplash": true,
+        "advancedPermissions": true,
+        "pushNotifications": true,
+        "deepLinks": true,
+        "priorityQueue": true,
+        "teamAccess": true,
+        "dedicatedWorker": false,
+        "versionHistory": true
+      },
+      "highlights": [
+        "Up to 50 Android applications",
+        "250 builds per month",
+        "All supported runtime & biometric permissions",
+        "Team access & priority support"
+      ],
+      "updatedAt": "2026-12-30T08:44:34.255Z"
+    },
+    {
+      "id": "enterprise",
+      "name": "Enterprise",
+      "tagline": "For dedicated build clusters and custom SLAs",
+      "priceMonthlyUsd": 249,
+      "priceYearlyUsd": 2490,
+      "currency": "USD",
+      "maxApps": 500,
+      "maxBuildsPerMonth": 2000,
+      "isPublic": true,
+      "isActive": true,
+      "features": {
+        "customBranding": true,
+        "customSplash": true,
+        "advancedPermissions": true,
+        "pushNotifications": true,
+        "deepLinks": true,
+        "priorityQueue": true,
+        "teamAccess": true,
+        "dedicatedWorker": true,
+        "versionHistory": true
+      },
+      "highlights": [
+        "500 Android applications & 2,000 monthly builds",
+        "Dedicated Linux Android SDK build workers",
+        "Custom keystore vault & security reviews",
+        "Direct engineering support from HackifyPro"
+      ],
+      "updatedAt": "2026-12-30T08:44:34.255Z"
+    }
+  ],
+  "applications": [],
+  "builds": [],
+  "downloadEvents": [],
+  "notifications": [],
+  "payments": [],
+  "inquiries": [],
+  "auditLogs": [],
+  "settings": {
+    "platformName": "APQORA",
+    "companyName": "HackifyPro",
+    "tagline": "Turn Any Website Into an Android App.",
+    "supportEmail": "support@hackifypro.com",
+    "maintenanceMode": false,
+    "maintenanceMessage": "APQORA is undergoing scheduled maintenance. Please check back shortly.",
+    "allowNewRegistrations": true,
+    "requireHttpsUrls": true,
+    "maxUploadSizeMb": 2,
+    "updatedAt": "2026-12-30T08:44:34.256Z"
+  }
+}

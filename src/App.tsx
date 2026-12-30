@@ -1,0 +1,112 @@
+import React from 'react';
+import { BrowserRouter, Navigate, Route, Routes, useLocation } from 'react-router-dom';
+import { ThemeProvider } from './components/ThemeProvider';
+import { AuthProvider, useAuth } from './components/AuthContext';
+import { HomePage } from './pages/public/HomePage';
+import {
+  BrandIdentityPage,
+  ContactPage,
+  DocsPage,
+  FaqPage,
+  FeaturesPage,
+  HowItWorksPage,
+  PricingPage,
+  PrivacyPage,
+  TermsPage,
+} from './pages/public/PublicPages';
+import { ForgotPasswordPage, LoginPage, RegisterPage } from './pages/auth/AuthPages';
+import { OverviewPage } from './pages/dashboard/OverviewPage';
+import { CreateAppWizard } from './pages/dashboard/CreateAppWizard';
+import { AppDetailsPage, MyAppsPage } from './pages/dashboard/AppsPages';
+import { BuildDetailPage, BuildHistoryPage } from './pages/dashboard/BuildsPages';
+import { DownloadsPage, QrDownloadPage } from './pages/dashboard/DownloadsAndQrPage';
+import {
+  BillingPage,
+  NotificationsPage,
+  SettingsPage,
+  SupportPage,
+  UsagePage,
+} from './pages/dashboard/AccountPages';
+import {
+  AdminAccessGate,
+  AdminAppsPage,
+  AdminAuditLogsPage,
+  AdminBuildsPage,
+  AdminDownloadsPage,
+  AdminInquiriesPage,
+  AdminOverviewPage,
+  AdminPaymentsPage,
+  AdminPlansPage,
+  AdminSettingsPage,
+  AdminUsersPage,
+  AdminWorkersPage,
+} from './pages/admin/AdminPages';
+
+const ProtectedRoute: React.FC<{ children: React.ReactNode }> = ({ children }) => {
+  const { user } = useAuth();
+  const location = useLocation();
+  if (!user) {
+    return <Navigate to={`/login?next=${encodeURIComponent(location.pathname + location.search)}`} replace />;
+  }
+  return <>{children}</>;
+};
+
+export default function App() {
+  return (
+    <ThemeProvider>
+      <AuthProvider>
+        <BrowserRouter>
+          <Routes>
+            {/* Public website */}
+            <Route path="/" element={<HomePage />} />
+            <Route path="/features" element={<FeaturesPage />} />
+            <Route path="/how-it-works" element={<HowItWorksPage />} />
+            <Route path="/pricing" element={<PricingPage />} />
+            <Route path="/docs" element={<DocsPage />} />
+            <Route path="/faq" element={<FaqPage />} />
+            <Route path="/contact" element={<ContactPage />} />
+            <Route path="/brand" element={<BrandIdentityPage />} />
+            <Route path="/privacy" element={<PrivacyPage />} />
+            <Route path="/terms" element={<TermsPage />} />
+
+            {/* Auth */}
+            <Route path="/login" element={<LoginPage />} />
+            <Route path="/register" element={<RegisterPage />} />
+            <Route path="/forgot-password" element={<ForgotPasswordPage />} />
+            <Route path="/reset-password" element={<ForgotPasswordPage />} />
+
+            {/* Authenticated User Dashboard */}
+            <Route path="/dashboard" element={<ProtectedRoute><OverviewPage /></ProtectedRoute>} />
+            <Route path="/dashboard/create" element={<ProtectedRoute><CreateAppWizard /></ProtectedRoute>} />
+            <Route path="/dashboard/apps" element={<ProtectedRoute><MyAppsPage /></ProtectedRoute>} />
+            <Route path="/dashboard/apps/:id" element={<ProtectedRoute><AppDetailsPage /></ProtectedRoute>} />
+            <Route path="/dashboard/builds" element={<ProtectedRoute><BuildHistoryPage /></ProtectedRoute>} />
+            <Route path="/dashboard/builds/:id" element={<ProtectedRoute><BuildDetailPage /></ProtectedRoute>} />
+            <Route path="/dashboard/downloads" element={<ProtectedRoute><DownloadsPage /></ProtectedRoute>} />
+            <Route path="/dashboard/qr" element={<ProtectedRoute><QrDownloadPage /></ProtectedRoute>} />
+            <Route path="/dashboard/billing" element={<ProtectedRoute><BillingPage /></ProtectedRoute>} />
+            <Route path="/dashboard/usage" element={<ProtectedRoute><UsagePage /></ProtectedRoute>} />
+            <Route path="/dashboard/notifications" element={<ProtectedRoute><NotificationsPage /></ProtectedRoute>} />
+            <Route path="/dashboard/settings" element={<ProtectedRoute><SettingsPage /></ProtectedRoute>} />
+            <Route path="/dashboard/support" element={<ProtectedRoute><SupportPage /></ProtectedRoute>} />
+
+            {/* Protected Admin Console (includes inline first-run claim gate) */}
+            <Route path="/admin" element={<AdminAccessGate><AdminOverviewPage /></AdminAccessGate>} />
+            <Route path="/admin/users" element={<AdminAccessGate><AdminUsersPage /></AdminAccessGate>} />
+            <Route path="/admin/apps" element={<AdminAccessGate><AdminAppsPage /></AdminAccessGate>} />
+            <Route path="/admin/builds" element={<AdminAccessGate><AdminBuildsPage /></AdminAccessGate>} />
+            <Route path="/admin/workers" element={<AdminAccessGate><AdminWorkersPage /></AdminAccessGate>} />
+            <Route path="/admin/downloads" element={<AdminAccessGate><AdminDownloadsPage /></AdminAccessGate>} />
+            <Route path="/admin/plans" element={<AdminAccessGate><AdminPlansPage /></AdminAccessGate>} />
+            <Route path="/admin/payments" element={<AdminAccessGate><AdminPaymentsPage /></AdminAccessGate>} />
+            <Route path="/admin/inquiries" element={<AdminAccessGate><AdminInquiriesPage /></AdminAccessGate>} />
+            <Route path="/admin/settings" element={<AdminAccessGate><AdminSettingsPage /></AdminAccessGate>} />
+            <Route path="/admin/audit-logs" element={<AdminAccessGate><AdminAuditLogsPage /></AdminAccessGate>} />
+
+            <Route path="*" element={<Navigate to="/" replace />} />
+          </Routes>
+        </BrowserRouter>
+      </AuthProvider>
+    </ThemeProvider>
+  );
+}
