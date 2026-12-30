@@ -585,12 +585,66 @@ export async function pollCircleCiBuild(buildId: string): Promise<CircleCiPollRe
   }
 
   if (st !== 'success') {
+    let reason = 'APK compilation failed. Please retry the build.';
+    try {
+      const v1Res = await fetch(`https://circleci.com/api/v1.1/project/${cfg.projectSlug}/${job.job_number}`, {
+        headers: cciHeaders(cfg.token),
+      });
+      if (v1Res.ok) {
+        const v1Json = (await v1Res.json()) as {
+          steps?: Array<{
+            name?: string;
+            actions?: Array<{ status?: string; exit_code?: number; output_url?: string }>;
+          }>;
+        };
+        const failedStep = (v1Json.steps || []).find((s) =>
+          (s.actions || []).some((a) => {
+            const ast = String(a.status || '').toLowerCase();
+            return ast === 'failed' || ast === 'timedout' || ast === 'infrastructure_fail';
+          })
+        );
+        if (failedStep?.name) {
+          const failedAction = (failedStep.actions || []).find((a) => {
+            const ast = String(a.status || '').toLowerCase();
+            return ast === 'failed' || ast === 'timedout' || ast === 'infrastructure_fail';
+          });
+          let detail = '';
+          if (failedAction?.output_url) {
+            try {
+              const outRes = await fetch(failedAction.output_url, { redirect: 'follow' });
+              if (outRes.ok) {
+                const chunks = (await outRes.json()) as Array<{ message?: string }>;
+                const rawText = chunks.map((c) => c.message || '').join('');
+                // Strip ANSI escape codes, external URLs, and provider names
+                const cleaned = rawText
+                  .replace(/\x1b\[[0-9;]*m/g, '')
+                  .replace(/https?:\/\/\S+/g, '')
+                  .replace(/circleci|github/gi, 'builder')
+                  .split(/\r?\n/)
+                  .map((l) => l.trim())
+                  .filter(Boolean)
+                  .slice(-8)
+                  .join(' | ');
+                if (cleaned) detail = `: ${cleaned.slice(0, 320)}`;
+              }
+            } catch {
+              // ignore output download failures
+            }
+          }
+          const codeHint =
+            typeof failedAction?.exit_code === 'number' ? ` (exit ${failedAction.exit_code})` : '';
+          reason = `Build failed at "${failedStep.name}"${codeHint}${detail}`;
+        }
+      }
+    } catch {
+      // fall back to generic message
+    }
     return {
       status: 'failed',
       progress: 0,
       stageLabel: 'Build failed',
-      logs: [logNow('error', 'build', 'APK compilation failed. Please retry the build.')],
-      errorMessage: 'APK compilation failed. Please retry the build.',
+      logs: [logNow('error', 'build', reason)],
+      errorMessage: reason,
     };
   }
 
