@@ -15,6 +15,13 @@ import {
   compileSignedApkLocally,
   dispatchToExternalWorker,
 } from './apkBuilder.js';
+import {
+  dispatchGitHubActionsBuild,
+  downloadAndExtractGhArtifact,
+  getGitHubActionsConfig,
+  parseSignedGhToken,
+  pollGitHubActionsBuild,
+} from './githubActionsBuilder.js';
 import { probeEnvironment } from './workerProbe.js';
 import {
   buildBrandedEmail,
@@ -525,10 +532,108 @@ export function createApiApp() {
     const probe = await probeEnvironment();
     const externalWorkerUrl = (process.env.APQORA_BUILD_WORKER_URL || '').trim();
     const externalWorkerSecret = (process.env.APQORA_BUILD_WORKER_SECRET || '').trim();
+    const ghConfig = getGitHubActionsConfig();
+
+    if (!(probe.canCompileRealApk && probe.canSignReleaseApk) && !externalWorkerUrl && ghConfig) {
+      try {
+        const dispatch = await dispatchGitHubActionsBuild(buildId, config);
+        const queuedBuild = {
+          id: buildId,
+          appId: parsed.data.appId,
+          userId: req.firebaseUser!.uid,
+          appName: config.appName,
+          packageName: config.packageName,
+          versionName: config.versionName,
+          versionCode: config.versionCode,
+          websiteUrl: config.websiteUrl,
+          permissions: config.permissions,
+          status: 'queued' as const,
+          artifactType: null,
+          artifactFilename: null,
+          artifactSizeBytes: null,
+          sha256Checksum: null,
+          downloadToken: null,
+          downloadUrl: null,
+          publicPageUrl: null,
+          directDownloadUrl: null,
+          downloadRevoked: false,
+          revokedAt: null,
+          revokedBy: null,
+          revokedReason: null,
+          downloadCount: 0,
+          lastDownloadedAt: null,
+          iconDataUrl: config.iconDataUrl,
+          apkVerified: false,
+          signerFingerprint: null,
+          sourceExportToken: null,
+          sourceExportUrl: null,
+          workerMode: 'external_build_worker' as const,
+          logs: dispatch.logs.slice(0, 80),
+          errorMessage: null,
+          startedAt,
+          completedAt: null,
+          createdAt: startedAt,
+        };
+        return res.status(202).json({
+          build: queuedBuild,
+          buildProvider: 'github_actions',
+          ghRunUrl: `https://github.com/${dispatch.ghRepo}/actions/workflows/${dispatch.ghWorkflow}`,
+          probe: {
+            canCompileRealApk: probe.canCompileRealApk,
+            canSignReleaseApk: probe.canSignReleaseApk,
+            externalWorkerConfigured: true,
+            githubActionsConfigured: true,
+          },
+        });
+      } catch (err) {
+        const errorMessage = err instanceof Error ? err.message : 'GitHub Actions build dispatch failed.';
+        const failedBuild = {
+          id: buildId,
+          appId: parsed.data.appId,
+          userId: req.firebaseUser!.uid,
+          appName: config.appName,
+          packageName: config.packageName,
+          versionName: config.versionName,
+          versionCode: config.versionCode,
+          websiteUrl: config.websiteUrl,
+          permissions: config.permissions,
+          status: 'failed' as const,
+          artifactType: null,
+          artifactFilename: null,
+          artifactSizeBytes: null,
+          sha256Checksum: null,
+          downloadToken: null,
+          downloadUrl: null,
+          publicPageUrl: null,
+          directDownloadUrl: null,
+          downloadRevoked: false,
+          revokedAt: null,
+          revokedBy: null,
+          revokedReason: null,
+          downloadCount: 0,
+          lastDownloadedAt: null,
+          iconDataUrl: config.iconDataUrl,
+          apkVerified: false,
+          signerFingerprint: null,
+          sourceExportToken: null,
+          sourceExportUrl: null,
+          workerMode: 'external_build_worker' as const,
+          logs: [
+            logNow('info', 'init', `Requested APK build for ${config.packageName} v${config.versionName} (${config.versionCode}).`),
+            logNow('error', 'worker', errorMessage),
+          ],
+          errorMessage,
+          startedAt,
+          completedAt: new Date().toISOString(),
+          createdAt: startedAt,
+        };
+        return res.status(502).json({ error: errorMessage, build: failedBuild });
+      }
+    }
 
     if (!(probe.canCompileRealApk && probe.canSignReleaseApk) && !externalWorkerUrl) {
       const errorMessage =
-        'Android APK build worker is not configured on this server. To compile genuine signed APKs, deploy the included /worker/Dockerfile container and set APQORA_BUILD_WORKER_URL (and APQORA_BUILD_WORKER_SECRET), or run APQORA on a host with OpenJDK 17, Gradle, Android SDK Build-Tools 34, and a release keystore. No fake APK was generated.';
+        'Android APK build worker is not configured on this server. For free automatic APK builds without a server, set APQORA_GH_TOKEN and APQORA_GH_REPO (e.g. Barela08/APQORA) to use the included .github/workflows/build-apk.yml workflow. Alternatively, deploy /worker/Dockerfile and set APQORA_BUILD_WORKER_URL (and APQORA_BUILD_WORKER_SECRET). No fake APK was generated.';
       const failedBuild = {
         id: buildId,
         appId: parsed.data.appId,
@@ -562,7 +667,7 @@ export function createApiApp() {
         workerMode: 'unavailable' as const,
         logs: [
           logNow('info', 'init', `Requested signed APK build for ${config.packageName} v${config.versionName} (${config.versionCode}).`),
-          logNow('info', 'probe', 'Checking local Android SDK/Gradle toolchain and external worker configuration…'),
+          logNow('info', 'probe', 'Checking local Android SDK/Gradle toolchain, GitHub Actions builder, and external worker configuration…'),
           logNow('error', 'worker', errorMessage),
         ],
         errorMessage,
@@ -577,6 +682,7 @@ export function createApiApp() {
           canCompileRealApk: probe.canCompileRealApk,
           canSignReleaseApk: probe.canSignReleaseApk,
           externalWorkerConfigured: false,
+          githubActionsConfigured: false,
         },
       });
     }
@@ -785,84 +891,223 @@ export function createApiApp() {
     res.sendFile(fullPath);
   });
 
+  // Poll GitHub Actions build status for a queued/building APK (requires Firebase Auth + verified email)
+  app.get('/api/builds/:buildId/status', requireFirebaseAuth, requireVerifiedEmail, async (req, res) => {
+    const buildId = String(req.params.buildId || '').trim();
+    if (!/^bld_[a-zA-Z0-9_-]{4,64}$/.test(buildId)) {
+      return res.status(400).json({ error: 'Invalid build ID.' });
+    }
+    if (!getGitHubActionsConfig()) {
+      return res.status(503).json({
+        error: 'GitHub Actions cloud builder is not configured on this server.',
+        status: 'unavailable',
+      });
+    }
+    try {
+      const result = await pollGitHubActionsBuild(buildId);
+      if (result.status === 'completed' && result.artifact) {
+        const { artifact } = result;
+        const baseUrl = getBaseUrl(req);
+        const publicPageUrl = `${baseUrl}/download/${artifact.downloadToken}`;
+        const directDownloadUrl = `${baseUrl}/api/downloads/${artifact.downloadToken}`;
+        const completedAt = artifact.metadata.completedAt || new Date().toISOString();
+
+        const index = loadArtifactIndex();
+        index[artifact.downloadToken] = {
+          token: artifact.downloadToken,
+          buildId,
+          appId: '',
+          userId: req.firebaseUser!.uid,
+          appName: artifact.metadata.appName,
+          packageName: artifact.metadata.packageName,
+          versionName: artifact.metadata.versionName,
+          versionCode: artifact.metadata.versionCode,
+          artifactType: 'signed_apk',
+          artifactFilename: artifact.filename,
+          artifactRelativePath: artifact.relativePath,
+          artifactSizeBytes: artifact.sizeBytes,
+          sha256Checksum: artifact.sha256Checksum,
+          iconDataUrl: null,
+          apkVerified: artifact.apkVerified,
+          signerFingerprint: artifact.signerFingerprint,
+          downloadCount: index[artifact.downloadToken]?.downloadCount ?? 0,
+          lastDownloadedAt: index[artifact.downloadToken]?.lastDownloadedAt ?? null,
+          revoked: index[artifact.downloadToken]?.revoked ?? false,
+          revokedAt: index[artifact.downloadToken]?.revokedAt ?? null,
+          revokedBy: index[artifact.downloadToken]?.revokedBy ?? null,
+          revokedReason: index[artifact.downloadToken]?.revokedReason ?? null,
+          createdAt: completedAt,
+        };
+        saveArtifactIndex(index);
+
+        return res.json({
+          status: 'completed',
+          ghRunId: result.ghRunId,
+          ghRunUrl: result.ghRunUrl,
+          signingMode: artifact.signingMode,
+          buildProvider: 'github_actions',
+          logs: result.logs,
+          errorMessage: null,
+          artifact: {
+            artifactType: 'signed_apk' as const,
+            artifactFilename: artifact.filename,
+            artifactSizeBytes: artifact.sizeBytes,
+            sha256Checksum: artifact.sha256Checksum,
+            downloadToken: artifact.downloadToken,
+            downloadUrl: publicPageUrl,
+            publicPageUrl,
+            directDownloadUrl,
+            apkVerified: artifact.apkVerified,
+            signerFingerprint: artifact.signerFingerprint,
+            signingMode: artifact.signingMode,
+            completedAt,
+          },
+        });
+      }
+
+      return res.json({
+        status: result.status,
+        ghRunId: result.ghRunId,
+        ghRunUrl: result.ghRunUrl,
+        signingMode: null,
+        buildProvider: 'github_actions',
+        logs: result.logs,
+        errorMessage: result.errorMessage,
+      });
+    } catch (err) {
+      return res.status(502).json({
+        error: err instanceof Error ? err.message : 'Failed to poll GitHub Actions build status.',
+      });
+    }
+  });
+
   // Public unauthenticated metadata endpoint for /download/:token
-  app.get('/api/downloads/:token/info', publicDownloadLimiter, (req, res) => {
+  app.get('/api/downloads/:token/info', publicDownloadLimiter, async (req, res) => {
     const token = String(req.params.token || '').trim();
     if (!/^[a-zA-Z0-9_-]{16,80}$/.test(token)) {
       return res.status(400).json({ error: 'Invalid download token.' });
     }
+    const baseUrl = getBaseUrl(req);
     const index = loadArtifactIndex();
     const entry = index[token];
-    if (!entry || entry.artifactType !== 'signed_apk') {
+    if (entry && entry.artifactType === 'signed_apk') {
+      return res.json({
+        token: entry.token,
+        appName: entry.appName,
+        packageName: entry.packageName,
+        versionName: entry.versionName,
+        versionCode: entry.versionCode ?? 1,
+        artifactFilename: entry.artifactFilename,
+        artifactSizeBytes: entry.artifactSizeBytes,
+        sha256Checksum: entry.sha256Checksum,
+        downloadCount: entry.downloadCount,
+        lastDownloadedAt: entry.lastDownloadedAt,
+        createdAt: entry.createdAt,
+        iconDataUrl: entry.iconDataUrl ?? null,
+        apkVerified: Boolean(entry.apkVerified),
+        signerFingerprint: entry.signerFingerprint ?? null,
+        revoked: Boolean(entry.revoked),
+        revokedReason: entry.revoked ? entry.revokedReason || 'Link revoked by administrator.' : null,
+        publicPageUrl: `${baseUrl}/download/${entry.token}`,
+        directDownloadUrl: `${baseUrl}/api/downloads/${entry.token}`,
+        qrUrl: `${baseUrl}/api/downloads/${entry.token}/qr`,
+      });
+    }
+
+    // Stateless fallback for GitHub Actions APK artifacts across serverless cold starts
+    const ghCfg = getGitHubActionsConfig();
+    const artifactId = ghCfg ? parseSignedGhToken(token, ghCfg.token) : null;
+    if (!ghCfg || !artifactId) {
       return res.status(404).json({ error: 'APK download link not found.' });
     }
-    const baseUrl = getBaseUrl(req);
-    return res.json({
-      token: entry.token,
-      appName: entry.appName,
-      packageName: entry.packageName,
-      versionName: entry.versionName,
-      versionCode: entry.versionCode ?? 1,
-      artifactFilename: entry.artifactFilename,
-      artifactSizeBytes: entry.artifactSizeBytes,
-      sha256Checksum: entry.sha256Checksum,
-      downloadCount: entry.downloadCount,
-      lastDownloadedAt: entry.lastDownloadedAt,
-      createdAt: entry.createdAt,
-      iconDataUrl: entry.iconDataUrl ?? null,
-      apkVerified: Boolean(entry.apkVerified),
-      signerFingerprint: entry.signerFingerprint ?? null,
-      revoked: Boolean(entry.revoked),
-      revokedReason: entry.revoked ? entry.revokedReason || 'Link revoked by administrator.' : null,
-      publicPageUrl: `${baseUrl}/download/${entry.token}`,
-      directDownloadUrl: `${baseUrl}/api/downloads/${entry.token}`,
-      qrUrl: `${baseUrl}/api/downloads/${entry.token}/qr`,
-    });
+    try {
+      const extracted = await downloadAndExtractGhArtifact(artifactId, ghCfg);
+      return res.json({
+        token,
+        appName: extracted.metadata.appName,
+        packageName: extracted.metadata.packageName,
+        versionName: extracted.metadata.versionName,
+        versionCode: extracted.metadata.versionCode ?? 1,
+        artifactFilename: extracted.filename,
+        artifactSizeBytes: extracted.apkBuffer.byteLength,
+        sha256Checksum: extracted.sha256Checksum,
+        downloadCount: 0,
+        lastDownloadedAt: null,
+        createdAt: extracted.metadata.completedAt,
+        iconDataUrl: null,
+        apkVerified: true,
+        signerFingerprint: extracted.signerFingerprint,
+        revoked: false,
+        revokedReason: null,
+        publicPageUrl: `${baseUrl}/download/${token}`,
+        directDownloadUrl: `${baseUrl}/api/downloads/${token}`,
+        qrUrl: `${baseUrl}/api/downloads/${token}/qr`,
+      });
+    } catch {
+      return res.status(404).json({ error: 'APK artifact is no longer available or expired on GitHub Actions.' });
+    }
   });
 
   // Public unauthenticated direct APK download endpoint
-  app.get('/api/downloads/:token', publicDownloadLimiter, (req, res) => {
+  app.get('/api/downloads/:token', publicDownloadLimiter, async (req, res) => {
     const token = String(req.params.token || '').trim();
     if (!/^[a-zA-Z0-9_-]{16,80}$/.test(token)) {
       return res.status(400).json({ error: 'Invalid download token.' });
     }
     const index = loadArtifactIndex();
     const entry = index[token];
-    if (!entry) {
+    if (entry) {
+      if (entry.revoked) {
+        return res.status(410).json({
+          error: entry.revokedReason || 'This public download link has been revoked by an administrator.',
+        });
+      }
+      if (entry.artifactType !== 'signed_apk' || !entry.artifactFilename.toLowerCase().endsWith('.apk')) {
+        return res.status(415).json({
+          error: 'No compiled APK file is attached to this token. Only genuine signed APKs may be downloaded via this endpoint.',
+        });
+      }
+      const fullPath = resolveSafeChildPath(ARTIFACTS_DIR, entry.artifactRelativePath);
+      if (fullPath && fs.existsSync(fullPath)) {
+        if (req.method !== 'HEAD') {
+          entry.downloadCount += 1;
+          entry.lastDownloadedAt = new Date().toISOString();
+          saveArtifactIndex(index);
+        }
+        res.setHeader('Content-Type', 'application/vnd.android.package-archive');
+        res.setHeader(
+          'Content-Disposition',
+          `attachment; filename="${entry.artifactFilename.replace(/"/g, '')}"`
+        );
+        res.setHeader('X-Content-Type-Options', 'nosniff');
+        res.setHeader('Cache-Control', 'no-store');
+        if (entry.sha256Checksum) {
+          res.setHeader('X-Checksum-Sha256', entry.sha256Checksum);
+        }
+        return res.sendFile(fullPath);
+      }
+    }
+
+    // Stateless fallback for GitHub Actions APK artifacts across serverless cold starts
+    const ghCfg = getGitHubActionsConfig();
+    const artifactId = ghCfg ? parseSignedGhToken(token, ghCfg.token) : null;
+    if (!ghCfg || !artifactId) {
       return res.status(404).json({ error: 'APK not found for this public link.' });
     }
-    if (entry.revoked) {
-      return res.status(410).json({
-        error: entry.revokedReason || 'This public download link has been revoked by an administrator.',
-      });
+    try {
+      const extracted = await downloadAndExtractGhArtifact(artifactId, ghCfg);
+      res.setHeader('Content-Type', 'application/vnd.android.package-archive');
+      res.setHeader(
+        'Content-Disposition',
+        `attachment; filename="${extracted.filename.replace(/"/g, '')}"`
+      );
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.setHeader('Cache-Control', 'no-store');
+      res.setHeader('X-Checksum-Sha256', extracted.sha256Checksum);
+      return res.send(extracted.apkBuffer);
+    } catch {
+      return res.status(404).json({ error: 'Stored APK artifact is unavailable or expired.' });
     }
-    if (entry.artifactType !== 'signed_apk' || !entry.artifactFilename.toLowerCase().endsWith('.apk')) {
-      return res.status(415).json({
-        error: 'No compiled APK file is attached to this token. Only genuine signed APKs may be downloaded via this endpoint.',
-      });
-    }
-    const fullPath = resolveSafeChildPath(ARTIFACTS_DIR, entry.artifactRelativePath);
-    if (!fullPath || !fs.existsSync(fullPath)) {
-      return res.status(404).json({ error: 'Stored APK artifact is unavailable on this host.' });
-    }
-
-    if (req.method !== 'HEAD') {
-      entry.downloadCount += 1;
-      entry.lastDownloadedAt = new Date().toISOString();
-      saveArtifactIndex(index);
-    }
-
-    res.setHeader('Content-Type', 'application/vnd.android.package-archive');
-    res.setHeader(
-      'Content-Disposition',
-      `attachment; filename="${entry.artifactFilename.replace(/"/g, '')}"`
-    );
-    res.setHeader('X-Content-Type-Options', 'nosniff');
-    res.setHeader('Cache-Control', 'no-store');
-    if (entry.sha256Checksum) {
-      res.setHeader('X-Checksum-Sha256', entry.sha256Checksum);
-    }
-    res.sendFile(fullPath);
   });
 
   // Public unauthenticated QR PNG
@@ -873,10 +1118,12 @@ export function createApiApp() {
     }
     const index = loadArtifactIndex();
     const entry = index[token];
-    if (!entry || entry.artifactType !== 'signed_apk') {
+    const ghCfg = getGitHubActionsConfig();
+    const isValidGhToken = Boolean(ghCfg && parseSignedGhToken(token, ghCfg.token));
+    if ((!entry || entry.artifactType !== 'signed_apk') && !isValidGhToken) {
       return res.status(404).json({ error: 'APK download link not found.' });
     }
-    if (entry.revoked) {
+    if (entry?.revoked) {
       return res.status(410).json({ error: 'This download link has been revoked.' });
     }
     const publicDownloadUrl = `${getBaseUrl(req)}/download/${token}`;

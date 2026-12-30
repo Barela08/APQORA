@@ -302,10 +302,14 @@ export const CreateAppWizard: React.FC = () => {
         title:
           buildRes.build.status === 'completed'
             ? `Signed APK ready for ${appRecord.appName}`
+            : ['queued', 'building'].includes(buildRes.build.status)
+            ? `APK build started for ${appRecord.appName}`
             : `Build failed for ${appRecord.appName}`,
         message:
           buildRes.build.status === 'completed'
             ? 'Your signed APK, public download link, and QR code are ready.'
+            : ['queued', 'building'].includes(buildRes.build.status)
+            ? 'GitHub Actions is compiling your Android APK (usually takes 2–4 minutes).'
             : buildRes.build.errorMessage || 'Android build worker is unavailable.',
         type: 'build',
         link: `/dashboard/builds/${buildRes.build.id}`,

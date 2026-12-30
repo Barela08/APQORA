@@ -1,0 +1,153 @@
+name: APQORA APK Cloud Builder
+run-name: "APQORA APK Build ${{ inputs.build_id }}"
+
+on:
+  workflow_dispatch:
+    inputs:
+      build_id:
+        description: "APQORA build ID (bld_...)"
+        required: true
+        type: string
+      config_json:
+        description: "Serialized AppConfig JSON"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  compile-apk:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Validate build ID
+        env:
+          BUILD_ID: ${{ inputs.build_id }}
+        run: |
+          if [[ ! "$BUILD_ID" =~ ^bld_[a-zA-Z0-9_-]{4,64}$ ]]; then
+            echo "Invalid build_id format."
+            exit 1
+          fi
+
+      - name: Checkout APQORA repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Setup OpenJDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android SDK 34 platform & build-tools
+        run: |
+          yes | sdkmanager --licenses >/dev/null || true
+          sdkmanager "platform-tools" "platforms;android-34" "build-tools;34.0.0"
+
+      - name: Setup Gradle 8.7
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+
+      - name: Install minimal generator dependencies
+        run: npm install --no-save --no-audit --no-fund jszip tsx
+
+      - name: Generate Kotlin/Gradle Android project
+        id: gen
+        env:
+          BUILD_ID: ${{ inputs.build_id }}
+          CONFIG_JSON: ${{ inputs.config_json }}
+          APQORA_DATA_DIR: /tmp/apqora-ci-data
+        run: npx tsx scripts/ci-build-apk.mts
+
+      - name: Compile Android APK
+        id: compile
+        working-directory: ${{ steps.gen.outputs.project_dir }}
+        env:
+          BUILD_ID: ${{ inputs.build_id }}
+          PKG_SLUG: ${{ steps.gen.outputs.pkg_slug }}
+          VERSION_NAME: ${{ steps.gen.outputs.version_name }}
+          VERSION_CODE: ${{ steps.gen.outputs.version_code }}
+          APP_NAME: ${{ steps.gen.outputs.app_name }}
+          PACKAGE_NAME: ${{ steps.gen.outputs.package_name }}
+          APQORA_KEYSTORE_BASE64: ${{ secrets.APQORA_KEYSTORE_BASE64 }}
+          APQORA_KEYSTORE_PASSWORD: ${{ secrets.APQORA_KEYSTORE_PASSWORD }}
+          APQORA_KEY_ALIAS: ${{ secrets.APQORA_KEY_ALIAS }}
+          APQORA_KEY_PASSWORD: ${{ secrets.APQORA_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          OUT_DIR="/tmp/apqora-ci-artifact"
+          rm -rf "$OUT_DIR"
+          mkdir -p "$OUT_DIR"
+
+          if [ -n "$APQORA_KEYSTORE_BASE64" ] && [ -n "$APQORA_KEYSTORE_PASSWORD" ] && [ -n "$APQORA_KEY_ALIAS" ] && [ -n "$APQORA_KEY_PASSWORD" ]; then
+            SIGNING_MODE="release"
+            printf '%s' "$APQORA_KEYSTORE_BASE64" | tr -d '[:space:]' | base64 -d > /tmp/apqora-release.jks
+            APQORA_KEYSTORE_PATH=/tmp/apqora-release.jks gradle assembleRelease --no-daemon
+            APK_SRC="app/build/outputs/apk/release/app-release.apk"
+          else
+            SIGNING_MODE="debug"
+            echo "::notice::APQORA keystore secrets not configured; compiling installable debug-signed APK."
+            gradle assembleDebug --no-daemon
+            APK_SRC="app/build/outputs/apk/debug/app-debug.apk"
+          fi
+
+          rm -f /tmp/apqora-release.jks
+
+          if [ ! -f "$APK_SRC" ]; then
+            echo "Gradle finished without producing $APK_SRC"
+            exit 1
+          fi
+
+          APK_FILENAME="${PKG_SLUG}-v${VERSION_NAME}.apk"
+          cp "$APK_SRC" "$OUT_DIR/$APK_FILENAME"
+
+          SHA256=$(sha256sum "$OUT_DIR/$APK_FILENAME" | awk '{print $1}')
+          SIZE_BYTES=$(stat -c%s "$OUT_DIR/$APK_FILENAME")
+          SIGNER_FP=""
+          APKSIGNER=$(find "${ANDROID_SDK_ROOT:-$ANDROID_HOME}/build-tools" -name apksigner 2>/dev/null | sort -V | tail -n 1 || true)
+          if [ -n "$APKSIGNER" ]; then
+            SIGNER_FP=$("$APKSIGNER" verify --print-certs "$OUT_DIR/$APK_FILENAME" 2>/dev/null | grep -m1 'SHA-256 digest:' | awk '{print toupper($NF)}' || true)
+          fi
+
+          BUILD_ID="$BUILD_ID" \
+          APK_FILENAME="$APK_FILENAME" \
+          SHA256="$SHA256" \
+          SIZE_BYTES="$SIZE_BYTES" \
+          SIGNING_MODE="$SIGNING_MODE" \
+          SIGNER_FP="$SIGNER_FP" \
+          node -e '
+            const fs = require("fs");
+            const meta = {
+              buildId: process.env.BUILD_ID,
+              appName: process.env.APP_NAME,
+              packageName: process.env.PACKAGE_NAME,
+              versionName: process.env.VERSION_NAME,
+              versionCode: Number(process.env.VERSION_CODE || 1),
+              artifactFilename: process.env.APK_FILENAME,
+              artifactSizeBytes: Number(process.env.SIZE_BYTES || 0),
+              sha256Checksum: process.env.SHA256,
+              signingMode: process.env.SIGNING_MODE,
+              signerFingerprint: process.env.SIGNER_FP || null,
+              completedAt: new Date().toISOString(),
+            };
+            fs.writeFileSync("/tmp/apqora-ci-artifact/metadata.json", JSON.stringify(meta, null, 2));
+          '
+          echo "artifact_dir=$OUT_DIR" >> "$GITHUB_OUTPUT"
+          echo "signing_mode=$SIGNING_MODE" >> "$GITHUB_OUTPUT"
+
+      - name: Upload compiled APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: apqora-apk-${{ inputs.build_id }}
+          path: /tmp/apqora-ci-artifact/
+          retention-days: 90
+          if-no-files-found: error

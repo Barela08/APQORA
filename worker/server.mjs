@@ -17,11 +17,13 @@ function sendJson(res, status, data) {
 }
 
 const server = http.createServer(async (req, res) => {
-  if (req.method === 'GET' && req.url === '/health') {
+  const pathname = new URL(req.url || '/', 'http://localhost').pathname;
+
+  if (req.method === 'GET' && pathname === '/health') {
     return sendJson(res, 200, { ok: true, service: 'apqora-android-worker' });
   }
 
-  if (req.method !== 'POST' || req.url !== '/build') {
+  if (req.method !== 'POST' || pathname !== '/build') {
     return sendJson(res, 404, { error: 'Not found' });
   }
 
@@ -66,19 +68,34 @@ const server = http.createServer(async (req, res) => {
     );
     const projectDir = dirs.length > 0 ? path.join(tmpDir, dirs[0]) : tmpDir;
 
-    const keystorePath = process.env.APQORA_KEYSTORE_PATH || '';
+    let keystorePath = process.env.APQORA_KEYSTORE_PATH || '';
+    if ((!keystorePath || !fs.existsSync(keystorePath)) && process.env.APQORA_KEYSTORE_BASE64) {
+      const cleaned = process.env.APQORA_KEYSTORE_BASE64.replace(/\s+/g, '');
+      const decoded = Buffer.from(cleaned, 'base64');
+      if (decoded.length > 0) {
+        keystorePath = path.join(tmpDir, 'apqora-release.jks');
+        fs.writeFileSync(keystorePath, decoded, { mode: 0o600 });
+      }
+    }
     if (!keystorePath || !fs.existsSync(keystorePath)) {
       throw new Error(
-        'Release keystore is not mounted on the build worker (APQORA_KEYSTORE_PATH missing or file not found).'
+        'Release keystore is not configured on the build worker (set APQORA_KEYSTORE_PATH or APQORA_KEYSTORE_BASE64).'
       );
     }
 
-    await execFileAsync('gradle', ['assembleRelease', '--no-daemon'], {
-      cwd: projectDir,
-      timeout: 300_000,
-      env: { ...process.env },
-      maxBuffer: 10 * 1024 * 1024,
-    });
+    try {
+      await execFileAsync('gradle', ['assembleRelease', '--no-daemon'], {
+        cwd: projectDir,
+        timeout: 300_000,
+        env: { ...process.env, APQORA_KEYSTORE_PATH: keystorePath },
+        maxBuffer: 10 * 1024 * 1024,
+      });
+    } catch (gradleErr) {
+      const stderr = String(gradleErr?.stderr || '').trim().slice(-1200);
+      const stdout = String(gradleErr?.stdout || '').trim().slice(-800);
+      const detail = stderr || stdout || (gradleErr instanceof Error ? gradleErr.message : 'Gradle build failed');
+      throw new Error(`Gradle assembleRelease failed: ${detail}`);
+    }
 
     const apkPath = path.join(
       projectDir,

@@ -4,6 +4,7 @@ import path from 'path';
 import { promisify } from 'util';
 import type { EnvironmentProbeResult, IntegrationStatus } from '../src/lib/types.js';
 import { getFirebaseProjectId } from './firebaseAuth.js';
+import { getGitHubActionsConfig } from './githubActionsBuilder.js';
 import { getPublicSmtpStatus } from './mailer.js';
 import { ARTIFACTS_DIR } from './store.js';
 
@@ -95,7 +96,9 @@ export async function probeEnvironment(): Promise<EnvironmentProbeResult> {
       workerPointsToSelf = false;
     }
   }
-  const externalWorkerConfigured = isHttpWorker && !workerPointsToSelf;
+  const ghConfig = getGitHubActionsConfig();
+  const githubActionsConfigured = Boolean(ghConfig);
+  const externalWorkerConfigured = (isHttpWorker && !workerPointsToSelf) || githubActionsConfigured;
   const apkBuildReady = (canCompileRealApk && canSignReleaseApk) || externalWorkerConfigured;
 
   const projectId = getFirebaseProjectId();
@@ -148,15 +151,31 @@ export async function probeEnvironment(): Promise<EnvironmentProbeResult> {
       ],
     },
     {
-      id: 'external_build_worker',
-      name: 'External Android Build Worker (Recommended)',
+      id: 'github_actions_builder',
+      name: 'GitHub Actions Cloud APK Builder (Free, No Server)',
       category: 'build_worker',
-      configured: externalWorkerConfigured,
+      configured: githubActionsConfigured,
+      detail: ghConfig
+        ? `Configured on ${ghConfig.repo} (${ghConfig.workflow} @ ${ghConfig.ref}). APKs compile asynchronously on Ubuntu runners.`
+        : 'Not configured. Set APQORA_GH_TOKEN and APQORA_GH_REPO to compile installable APKs for free without running a separate server.',
+      requiredEnvVars: ['APQORA_GH_TOKEN', 'APQORA_GH_REPO'],
+      setupSteps: [
+        'Ensure .github/workflows/build-apk.yml is pushed to your GitHub repository.',
+        'Create a fine-grained GitHub Personal Access Token with Actions: Read & write permission on that repo.',
+        'Set APQORA_GH_TOKEN and APQORA_GH_REPO (e.g. Barela08/APQORA) on your Vercel / backend environment variables.',
+        'Optional: add APQORA_KEYSTORE_BASE64, APQORA_KEYSTORE_PASSWORD, APQORA_KEY_ALIAS, APQORA_KEY_PASSWORD as GitHub Actions Secrets for Play Store release signing.',
+      ],
+    },
+    {
+      id: 'external_build_worker',
+      name: 'External Docker Build Worker (Optional)',
+      category: 'build_worker',
+      configured: isHttpWorker && !workerPointsToSelf,
       detail: workerPointsToSelf
         ? `Misconfigured: APQORA_BUILD_WORKER_URL (${externalWorkerUrl}) points to this web app itself. Deploy /worker/Dockerfile on a separate Linux host (Cloud Run, Railway, Fly.io, or VPS) with Android SDK & Gradle.`
-        : externalWorkerConfigured
+        : isHttpWorker
         ? `Configured at ${externalWorkerUrl}. Real APK builds are dispatched over HTTP.`
-        : 'APQORA_BUILD_WORKER_URL is not configured. Deploy the bundled /worker/Dockerfile container to compile signed APKs.',
+        : 'APQORA_BUILD_WORKER_URL is not configured. Optional if GitHub Actions Cloud Builder is active.',
       requiredEnvVars: ['APQORA_BUILD_WORKER_URL', 'APQORA_BUILD_WORKER_SECRET'],
       setupSteps: [
         'Build and run /worker/Dockerfile on a Linux host with 2GB+ RAM (Cloud Run, Railway, Fly.io, or VPS).',
@@ -171,7 +190,7 @@ export async function probeEnvironment(): Promise<EnvironmentProbeResult> {
       configured: canCompileRealApk,
       detail: canCompileRealApk
         ? `Ready (${java.detail}, SDK at ${androidSdkPath})`
-        : `Unavailable on this host (Java: ${java.found ? 'ok' : 'missing'}, Gradle: ${gradle.found ? 'ok' : 'missing'}, ANDROID_SDK_ROOT: ${hasAndroidSdk ? 'ok' : 'unset'}). Signed APK builds require a configured worker.`,
+        : `Unavailable on this host (Java: ${java.found ? 'ok' : 'missing'}, Gradle: ${gradle.found ? 'ok' : 'missing'}, ANDROID_SDK_ROOT: ${hasAndroidSdk ? 'ok' : 'unset'}). Signed APK builds require a configured worker or GitHub Actions.`,
       requiredEnvVars: ['ANDROID_HOME', 'ANDROID_SDK_ROOT'],
       setupSteps: [
         'Deploy an isolated Linux build worker with OpenJDK 17, Gradle 8.7+, and Android SDK Build-Tools 34.',
@@ -185,6 +204,8 @@ export async function probeEnvironment(): Promise<EnvironmentProbeResult> {
       configured: hasKeystore || externalWorkerConfigured,
       detail: hasKeystore
         ? `Local keystore detected (alias: ${process.env.APQORA_KEY_ALIAS}).`
+        : githubActionsConfigured
+        ? 'Signing is handled in GitHub Actions (release-signed if APQORA_KEYSTORE_BASE64 secrets are set; otherwise installable debug-signed).'
         : externalWorkerConfigured
         ? 'Signing is delegated to the configured external Android build worker.'
         : 'Release keystore credentials are not configured. Signed APK output requires a real JKS/PKCS12 keystore.',

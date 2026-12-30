@@ -135,21 +135,110 @@ export const BuildDetailPage: React.FC = () => {
 
   const build = buildQuery.data;
 
+  const shouldPollGh =
+    Boolean(build?.id) &&
+    build?.workerMode === 'external_build_worker' &&
+    !build?.downloadToken &&
+    ['queued', 'building', 'pending', 'initializing', 'signing', 'validating'].includes(build.status);
+
+  const statusQuery = useQuery({
+    queryKey: ['build-gh-status', build?.id],
+    queryFn: async () => {
+      const { auth } = await import('../../lib/firebase');
+      const token = await auth.currentUser?.getIdToken();
+      const headers: Record<string, string> = {};
+      if (token) headers.Authorization = `Bearer ${token}`;
+      const res = await fetch(apiUrl(`/api/builds/${build!.id}/status`), { headers });
+      if (!res.ok) {
+        const err = (await res.json().catch(() => ({}))) as { error?: string };
+        throw new Error(err.error || `Status check failed (${res.status})`);
+      }
+      return (await res.json()) as {
+        status: BuildRecord['status'] | 'unavailable';
+        ghRunId?: number | null;
+        ghRunUrl?: string | null;
+        signingMode?: 'release' | 'debug' | null;
+        buildProvider?: string;
+        logs?: BuildRecord['logs'];
+        errorMessage?: string | null;
+        artifact?: {
+          artifactType: 'signed_apk';
+          artifactFilename: string;
+          artifactSizeBytes: number;
+          sha256Checksum: string;
+          downloadToken: string;
+          downloadUrl: string;
+          publicPageUrl: string;
+          directDownloadUrl: string;
+          apkVerified: boolean;
+          signerFingerprint: string | null;
+          signingMode: 'release' | 'debug';
+          completedAt: string;
+        };
+      };
+    },
+    enabled: shouldPollGh,
+    refetchInterval: (q) => {
+      const s = q.state.data?.status;
+      if (s === 'completed' || s === 'failed' || s === 'cancelled' || s === 'unavailable') return false;
+      return 8000;
+    },
+    retry: 1,
+  });
+
+  const liveStatus = statusQuery.data;
+  const effectiveBuild: BuildRecord | undefined = build
+    ? liveStatus?.status === 'completed' && liveStatus.artifact
+      ? {
+          ...build,
+          status: 'completed',
+          artifactType: 'signed_apk',
+          artifactFilename: liveStatus.artifact.artifactFilename,
+          artifactSizeBytes: liveStatus.artifact.artifactSizeBytes,
+          sha256Checksum: liveStatus.artifact.sha256Checksum,
+          downloadToken: liveStatus.artifact.downloadToken,
+          downloadUrl: liveStatus.artifact.downloadUrl,
+          publicPageUrl: liveStatus.artifact.publicPageUrl,
+          directDownloadUrl: liveStatus.artifact.directDownloadUrl,
+          apkVerified: liveStatus.artifact.apkVerified,
+          signerFingerprint: liveStatus.artifact.signerFingerprint,
+          completedAt: liveStatus.artifact.completedAt,
+          logs: liveStatus.logs && liveStatus.logs.length > 0 ? liveStatus.logs : build.logs,
+          errorMessage: null,
+        }
+      : liveStatus && liveStatus.status !== 'unavailable'
+      ? {
+          ...build,
+          status: liveStatus.status,
+          logs: liveStatus.logs && liveStatus.logs.length > 0 ? liveStatus.logs : build.logs,
+          errorMessage: liveStatus.errorMessage ?? build.errorMessage,
+        }
+      : build
+    : undefined;
+
+  const isCompilingInCloud =
+    Boolean(effectiveBuild) &&
+    effectiveBuild!.workerMode === 'external_build_worker' &&
+    !effectiveBuild!.downloadToken &&
+    ['queued', 'building', 'pending', 'initializing', 'signing', 'validating'].includes(effectiveBuild!.status);
+
+  const signingMode = liveStatus?.artifact?.signingMode ?? liveStatus?.signingMode ?? null;
+
   const isRealSignedApk =
-    build?.status === 'completed' &&
-    build.artifactType === 'signed_apk' &&
-    Boolean(build.downloadToken) &&
-    Boolean(build.artifactFilename?.toLowerCase().endsWith('.apk'));
+    effectiveBuild?.status === 'completed' &&
+    effectiveBuild.artifactType === 'signed_apk' &&
+    Boolean(effectiveBuild.downloadToken) &&
+    Boolean(effectiveBuild.artifactFilename?.toLowerCase().endsWith('.apk'));
 
   const publicPageUrl =
-    build?.publicPageUrl ||
-    (build?.downloadToken ? `${window.location.origin}/download/${build.downloadToken}` : null);
+    effectiveBuild?.publicPageUrl ||
+    (effectiveBuild?.downloadToken ? `${window.location.origin}/download/${effectiveBuild.downloadToken}` : null);
   const directApkUrl =
-    build?.directDownloadUrl ||
-    (build?.downloadToken ? `/api/downloads/${build.downloadToken}` : null);
+    effectiveBuild?.directDownloadUrl ||
+    (effectiveBuild?.downloadToken ? apiUrl(`/api/downloads/${effectiveBuild.downloadToken}`) : null);
   const qrUrl =
-    isRealSignedApk && build?.downloadToken && !build.downloadRevoked
-      ? `/api/downloads/${build.downloadToken}/qr`
+    isRealSignedApk && effectiveBuild?.downloadToken && !effectiveBuild.downloadRevoked
+      ? apiUrl(`/api/downloads/${effectiveBuild.downloadToken}/qr`)
       : null;
 
   const handleCopy = async () => {
@@ -164,13 +253,13 @@ export const BuildDetailPage: React.FC = () => {
   };
 
   const handleDirectApkDownload = async () => {
-    if (!build || !isRealSignedApk || !directApkUrl || build.downloadRevoked) return;
-    await recordBuildDownload(build);
-    await queryClient.invalidateQueries({ queryKey: ['build', build.id] });
+    if (!effectiveBuild || !isRealSignedApk || !directApkUrl || effectiveBuild.downloadRevoked) return;
+    await recordBuildDownload(effectiveBuild).catch(() => {});
+    await queryClient.invalidateQueries({ queryKey: ['build', effectiveBuild.id] });
     await queryClient.invalidateQueries({ queryKey: ['builds', user?.uid] });
     const a = document.createElement('a');
     a.href = directApkUrl;
-    a.download = build.artifactFilename || `${build.packageName}-v${build.versionName}.apk`;
+    a.download = effectiveBuild.artifactFilename || `${effectiveBuild.packageName}-v${effectiveBuild.versionName}.apk`;
     a.click();
   };
 
@@ -303,15 +392,15 @@ export const BuildDetailPage: React.FC = () => {
           </div>
         )}
 
-        {/* Genuine Signed APK Result Layout */}
-        {isRealSignedApk ? (
+        {/* Genuine Signed/Installable APK Result Layout */}
+        {isRealSignedApk && effectiveBuild ? (
           <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
             <div className="lg:col-span-2 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0F172A] p-6 sm:p-7 space-y-6">
               <div className="flex flex-wrap items-start justify-between gap-4">
                 <div className="flex items-center gap-4">
-                  {build.iconDataUrl ? (
+                  {effectiveBuild.iconDataUrl ? (
                     <img
-                      src={build.iconDataUrl}
+                      src={effectiveBuild.iconDataUrl}
                       alt=""
                       className="w-14 h-14 rounded-2xl object-cover border border-slate-200 dark:border-slate-700"
                     />
@@ -322,18 +411,24 @@ export const BuildDetailPage: React.FC = () => {
                   )}
                   <div>
                     <h2 className="text-xl font-display font-extrabold text-slate-900 dark:text-white">
-                      {build.appName}
+                      {effectiveBuild.appName}
                     </h2>
-                    <div className="font-mono text-xs text-slate-500">{build.packageName}</div>
+                    <div className="font-mono text-xs text-slate-500">{effectiveBuild.packageName}</div>
                     <div className="mt-1">
-                      <BuildStatusText status={build.status} />
+                      <BuildStatusText status={effectiveBuild.status} />
                     </div>
                   </div>
                 </div>
-                {build.apkVerified && (
+                {effectiveBuild.apkVerified && (
                   <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-emerald-700 dark:text-emerald-400">
                     <ShieldCheck className="w-4 h-4" />
-                    <span>Signature Verified</span>
+                    <span>
+                      {signingMode === 'debug'
+                        ? 'Debug-Signed (Installable)'
+                        : signingMode === 'release'
+                        ? 'Release-Signed Verified'
+                        : 'Signature Verified'}
+                    </span>
                   </span>
                 )}
               </div>
@@ -343,25 +438,25 @@ export const BuildDetailPage: React.FC = () => {
                 <div>
                   <div className="text-slate-500">Version</div>
                   <div className="font-mono font-semibold text-slate-900 dark:text-white mt-0.5">
-                    v{build.versionName} ({build.versionCode})
+                    v{effectiveBuild.versionName} ({effectiveBuild.versionCode})
                   </div>
                 </div>
                 <div>
                   <div className="text-slate-500">APK File Size</div>
                   <div className="font-mono font-semibold text-slate-900 dark:text-white mt-0.5 tabular-nums">
-                    {formatBytes(build.artifactSizeBytes)}
+                    {formatBytes(effectiveBuild.artifactSizeBytes)}
                   </div>
                 </div>
                 <div>
                   <div className="text-slate-500">Total Downloads</div>
                   <div className="font-mono font-semibold text-slate-900 dark:text-white mt-0.5 tabular-nums">
-                    {build.downloadCount}
+                    {effectiveBuild.downloadCount}
                   </div>
                 </div>
                 <div>
                   <div className="text-slate-500">Build Date</div>
                   <div className="font-medium text-slate-900 dark:text-white mt-0.5 tabular-nums">
-                    {formatDateTime(build.createdAt)}
+                    {formatDateTime(effectiveBuild.completedAt || effectiveBuild.createdAt)}
                   </div>
                 </div>
               </div>
@@ -370,7 +465,7 @@ export const BuildDetailPage: React.FC = () => {
               <div className="flex flex-wrap items-center gap-3">
                 <button
                   type="button"
-                  disabled={Boolean(build.downloadRevoked)}
+                  disabled={Boolean(effectiveBuild.downloadRevoked)}
                   onClick={handleDirectApkDownload}
                   className="inline-flex items-center gap-2 px-5 py-2.5 rounded-lg bg-emerald-700 hover:bg-emerald-800 disabled:opacity-50 text-white text-sm font-semibold cursor-pointer"
                 >
@@ -388,7 +483,7 @@ export const BuildDetailPage: React.FC = () => {
                 {qrUrl && (
                   <a
                     href={qrUrl}
-                    download={`${build.packageName}-v${build.versionName}-qr.png`}
+                    download={`${effectiveBuild.packageName}-v${effectiveBuild.versionName}-qr.png`}
                     className="inline-flex items-center gap-2 px-4 py-2.5 rounded-lg border border-slate-300 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 text-sm font-semibold"
                   >
                     <QrCode className="w-4 h-4" />
@@ -396,13 +491,19 @@ export const BuildDetailPage: React.FC = () => {
                   </a>
                 )}
                 <Link
-                  to={`/dashboard/apps/${build.appId}`}
+                  to={`/dashboard/apps/${effectiveBuild.appId}`}
                   className="inline-flex items-center gap-2 px-4 py-2.5 rounded-lg border border-slate-300 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 text-sm font-semibold"
                 >
                   <PlusCircle className="w-4 h-4" />
                   <span>Create New Version</span>
                 </Link>
               </div>
+
+              {signingMode === 'debug' && (
+                <p className="text-xs text-amber-700 dark:text-amber-400 bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-900 rounded-lg px-3.5 py-2.5">
+                  This APK is debug-signed and installs directly on Android devices for testing. For Google Play Store uploads, add <span className="font-mono">APQORA_KEYSTORE_BASE64</span>, <span className="font-mono">APQORA_KEYSTORE_PASSWORD</span>, <span className="font-mono">APQORA_KEY_ALIAS</span>, and <span className="font-mono">APQORA_KEY_PASSWORD</span> to your GitHub repo Secrets.
+                </p>
+              )}
 
               {/* Public Link Display */}
               {publicPageUrl && (
@@ -428,13 +529,13 @@ export const BuildDetailPage: React.FC = () => {
               )}
 
               {/* Checksum */}
-              {build.sha256Checksum && (
+              {effectiveBuild.sha256Checksum && (
                 <div className="space-y-1">
                   <div className="text-xs font-semibold text-slate-600 dark:text-slate-400">
                     SHA-256 Checksum
                   </div>
                   <div className="font-mono text-[11px] break-all rounded-lg bg-slate-50 dark:bg-[#0B1117] border border-slate-200 dark:border-slate-800 px-3 py-2 text-slate-600 dark:text-slate-300">
-                    {build.sha256Checksum}
+                    {effectiveBuild.sha256Checksum}
                   </div>
                 </div>
               )}
@@ -446,7 +547,7 @@ export const BuildDetailPage: React.FC = () => {
                 <>
                   <img
                     src={qrUrl}
-                    alt={`QR code for ${build.appName}`}
+                    alt={`QR code for ${effectiveBuild.appName}`}
                     className="w-48 h-48 rounded-lg border border-slate-200 bg-white p-2"
                   />
                   <p className="text-xs text-slate-600 dark:text-slate-400">
@@ -458,6 +559,39 @@ export const BuildDetailPage: React.FC = () => {
               )}
             </div>
           </div>
+        ) : isCompilingInCloud && effectiveBuild ? (
+          /* Live GitHub Actions Cloud Compilation Progress Card */
+          <div className="rounded-xl border border-emerald-200 dark:border-emerald-900 bg-white dark:bg-[#0F172A] p-6 sm:p-7 space-y-5">
+            <div className="flex items-start gap-3.5">
+              <Loader2 className="w-6 h-6 text-emerald-600 shrink-0 mt-0.5 animate-spin" />
+              <div className="space-y-2 min-w-0">
+                <h2 className="text-lg font-display font-bold text-slate-900 dark:text-white">
+                  {effectiveBuild.status === 'queued'
+                    ? 'Queued — Compiling APK on GitHub Actions'
+                    : 'Building Real Android APK on GitHub Actions…'}
+                </h2>
+                <p className="text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
+                  Your Kotlin/Gradle project is compiling on a free Ubuntu runner (OpenJDK 17, Gradle 8.7, Android SDK 34). This usually takes 2–4 minutes and updates automatically every 8 seconds.
+                </p>
+                {liveStatus?.ghRunUrl && (
+                  <a
+                    href={liveStatus.ghRunUrl}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="inline-flex items-center gap-1.5 text-xs font-semibold text-emerald-700 dark:text-emerald-400 hover:underline"
+                  >
+                    <span>View Live GitHub Actions Logs</span>
+                    <ExternalLink className="w-3.5 h-3.5" />
+                  </a>
+                )}
+              </div>
+            </div>
+            {statusQuery.isError && (
+              <p className="text-xs text-red-600 dark:text-red-400">
+                Status poll error: {statusQuery.error instanceof Error ? statusQuery.error.message : 'Unable to reach server.'}
+              </p>
+            )}
+          </div>
         ) : (
           /* Honest Worker Error / Failed Build Panel — NEVER falsely reports APK success! */
           <div className="rounded-xl border border-red-200 dark:border-red-900 bg-white dark:bg-[#0F172A] p-6 sm:p-7 space-y-5">
@@ -465,13 +599,13 @@ export const BuildDetailPage: React.FC = () => {
               <AlertTriangle className="w-6 h-6 text-red-600 shrink-0 mt-0.5" />
               <div className="space-y-2 min-w-0">
                 <h2 className="text-lg font-display font-bold text-slate-900 dark:text-white">
-                  {build.status === 'awaiting_worker'
+                  {effectiveBuild?.status === 'awaiting_worker'
                     ? 'No Signed APK Produced — Worker Required'
-                    : 'APK Build Failed — Worker Configuration Required'}
+                    : 'APK Build Failed — Cloud Builder Setup Required'}
                 </h2>
                 <p className="text-sm text-slate-600 dark:text-slate-300 leading-relaxed break-words">
-                  {build.errorMessage ||
-                    'An Android SDK/Gradle build worker with a release signing keystore is required to compile genuine signed APKs. APQORA never generates fake APKs or renames ZIP files to .apk.'}
+                  {effectiveBuild?.errorMessage ||
+                    'An Android SDK/Gradle build worker or GitHub Actions builder is required to compile genuine installable APKs. APQORA never generates fake APKs or renames ZIP files to .apk.'}
                 </p>
               </div>
             </div>
@@ -479,22 +613,30 @@ export const BuildDetailPage: React.FC = () => {
             <div className="rounded-lg bg-slate-50 dark:bg-[#0B1117] border border-slate-200 dark:border-slate-800 p-4 text-xs text-slate-600 dark:text-slate-300 space-y-3">
               <div className="space-y-1.5">
                 <div className="font-semibold text-slate-900 dark:text-white">
-                  Option 1 — Free APK Build via GitHub Actions (No Server Required):
+                  Option 1 — Free Automatic In-App Builds via GitHub Actions (Recommended, No Server):
                 </div>
                 <ol className="list-decimal pl-5 space-y-1">
-                  <li>Click <strong>Export Source ZIP</strong> below (contains your complete Kotlin/Gradle project + <span className="font-mono">.github/workflows/build-apk.yml</span>).</li>
-                  <li>Extract and push the folder to a GitHub repository.</li>
-                  <li>Open the repo&apos;s <strong>Actions</strong> tab to download your compiled installable <span className="font-mono">.apk</span> artifact (add <span className="font-mono">APQORA_KEYSTORE_BASE64</span> secret for release signing).</li>
+                  <li>Create a fine-grained GitHub Personal Access Token with <strong>Actions: Read &amp; write</strong> access to your repo (e.g. <span className="font-mono">Barela08/APQORA</span>).</li>
+                  <li>Set <span className="font-mono">APQORA_GH_TOKEN</span> and <span className="font-mono">APQORA_GH_REPO</span> on your Vercel / backend environment variables (and redeploy).</li>
+                  <li>Click <strong>Retry APK Build</strong> below — APQORA will automatically compile on GitHub Actions and serve your real <span className="font-mono">.apk</span> here (add <span className="font-mono">APQORA_KEYSTORE_BASE64</span> GitHub Secrets for Play Store release signing).</li>
                 </ol>
               </div>
               <div className="border-t border-slate-200 dark:border-slate-800 pt-3 space-y-1.5">
                 <div className="font-semibold text-slate-900 dark:text-white">
-                  Option 2 — Direct In-App Signed APK Builds:
+                  Option 2 — Manual Source ZIP + GitHub Actions:
                 </div>
                 <ol className="list-decimal pl-5 space-y-1">
-                  <li>Deploy the bundled <span className="font-mono">/worker/Dockerfile</span> container on Cloud Run, Railway, Fly.io, or a VPS with OpenJDK 17, Gradle 8.7, Android SDK 34, and your release keystore.</li>
-                  <li>Set <span className="font-mono">APQORA_BUILD_WORKER_URL</span> and <span className="font-mono">APQORA_BUILD_WORKER_SECRET</span> on the APQORA backend.</li>
-                  <li>Click <strong>Retry APK Build</strong> below once the worker is online.</li>
+                  <li>Click <strong>Export Source ZIP</strong> below (contains your complete Kotlin/Gradle project + <span className="font-mono">.github/workflows/build-apk.yml</span>).</li>
+                  <li>Extract and push to any GitHub repo, then download the compiled <span className="font-mono">.apk</span> from its <strong>Actions</strong> tab.</li>
+                </ol>
+              </div>
+              <div className="border-t border-slate-200 dark:border-slate-800 pt-3 space-y-1.5">
+                <div className="font-semibold text-slate-900 dark:text-white">
+                  Option 3 — Dedicated Docker Build Worker (<span className="font-mono">/worker/Dockerfile</span>):
+                </div>
+                <ol className="list-decimal pl-5 space-y-1">
+                  <li>Deploy <span className="font-mono">/worker/Dockerfile</span> on Cloud Run, Railway, Fly.io, or a VPS with OpenJDK 17, Gradle 8.7, Android SDK 34, and your release keystore.</li>
+                  <li>Set <span className="font-mono">APQORA_BUILD_WORKER_URL</span> and <span className="font-mono">APQORA_BUILD_WORKER_SECRET</span> on the backend.</li>
                 </ol>
               </div>
             </div>
@@ -563,12 +705,12 @@ export const BuildDetailPage: React.FC = () => {
         <section className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0F172A] overflow-hidden">
           <div className="px-6 py-4 border-b border-slate-200 dark:border-slate-800">
             <h2 className="text-sm font-display font-bold text-slate-900 dark:text-white">
-              Build Logs ({build.logs?.length || 0})
+              Build Logs ({effectiveBuild?.logs?.length || 0})
             </h2>
           </div>
           <div className="bg-slate-950 text-slate-200 font-mono text-xs p-4 space-y-2.5 sm:space-y-1.5 max-h-96 overflow-y-auto overflow-x-hidden">
-            {build.logs && build.logs.length > 0 ? (
-              build.logs.map((entry, idx) => (
+            {effectiveBuild?.logs && effectiveBuild.logs.length > 0 ? (
+              effectiveBuild.logs.map((entry, idx) => (
                 <div
                   key={idx}
                   className="flex flex-col sm:flex-row sm:items-start gap-1 sm:gap-3 border-b border-slate-800/70 sm:border-0 pb-2 sm:pb-0 last:border-0 last:pb-0"

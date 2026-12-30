@@ -258,10 +258,14 @@ export const AppDetailsPage: React.FC = () => {
         title:
           res.build.status === 'completed'
             ? `Signed APK ready for ${nextConfig.appName}`
+            : ['queued', 'building'].includes(res.build.status)
+            ? `APK build started for ${nextConfig.appName}`
             : `Build failed for ${nextConfig.appName}`,
         message:
           res.build.status === 'completed'
             ? `Version ${nextConfig.versionName} (code ${nextConfig.versionCode}) APK ready to download.`
+            : ['queued', 'building'].includes(res.build.status)
+            ? 'GitHub Actions is compiling your Android APK (usually takes 2–4 minutes).'
             : res.build.errorMessage || 'Android build worker unavailable.',
         type: 'build',
         link: `/dashboard/builds/${res.build.id}`,

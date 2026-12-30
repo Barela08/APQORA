@@ -25,6 +25,32 @@ function sanitizeKotlinString(value: string): string {
   return value.replace(/\\/g, '\\\\').replace(/"/g, '\\"').replace(/\n/g, '\\n').replace(/\r/g, '');
 }
 
+function extractValidPngBuffer(iconDataUrl: string | null | undefined): Buffer | null {
+  if (!iconDataUrl || !iconDataUrl.startsWith('data:image/png;base64,')) return null;
+  const base64Data = iconDataUrl.split(',')[1];
+  if (!base64Data || base64Data.length < 16 || base64Data.length >= 2_500_000) return null;
+  try {
+    const buf = Buffer.from(base64Data, 'base64');
+    // PNG magic bytes: 89 50 4E 47 0D 0A 1A 0A
+    if (
+      buf.length < 24 ||
+      buf[0] !== 0x89 ||
+      buf[1] !== 0x50 ||
+      buf[2] !== 0x4e ||
+      buf[3] !== 0x47 ||
+      buf[4] !== 0x0d ||
+      buf[5] !== 0x0a ||
+      buf[6] !== 0x1a ||
+      buf[7] !== 0x0a
+    ) {
+      return null;
+    }
+    return buf;
+  } catch {
+    return null;
+  }
+}
+
 function buildManifestXml(config: AppConfig): string {
   const selectedDefs = PERMISSION_CATALOG.filter((p) => config.permissions.includes(p.id));
   const permissionLines = selectedDefs
@@ -78,12 +104,7 @@ function buildManifestXml(config: AppConfig): string {
         </service>`
     : '';
 
-  const hasCustomPngIcon = Boolean(
-    config.iconDataUrl &&
-      config.iconDataUrl.startsWith('data:image/png;base64,') &&
-      (config.iconDataUrl.split(',')[1]?.length ?? 0) > 0 &&
-      (config.iconDataUrl.split(',')[1]?.length ?? 0) < 2_500_000
-  );
+  const hasCustomPngIcon = extractValidPngBuffer(config.iconDataUrl) !== null;
   const iconRef = hasCustomPngIcon ? '@drawable/apqora_custom_icon' : '@drawable/ic_launcher_foreground';
 
   return `<?xml version="1.0" encoding="utf-8"?>
@@ -846,20 +867,21 @@ jobs:
           distribution: temurin
           java-version: '17'
       - uses: android-actions/setup-android@v3
-      - uses: gradle/actions/setup-gradle@v3
+      - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.7'
-      - name: Build Android APK (release-signed if keystore secret set, else installable debug-signed)
+      - name: Build Android APK (release-signed if keystore secrets set, else installable debug-signed)
         env:
           APQORA_KEYSTORE_BASE64: \${{ secrets.APQORA_KEYSTORE_BASE64 }}
           APQORA_KEYSTORE_PASSWORD: \${{ secrets.APQORA_KEYSTORE_PASSWORD }}
           APQORA_KEY_ALIAS: \${{ secrets.APQORA_KEY_ALIAS }}
           APQORA_KEY_PASSWORD: \${{ secrets.APQORA_KEY_PASSWORD }}
         run: |
-          if [ -n "$APQORA_KEYSTORE_BASE64" ]; then
-            echo "$APQORA_KEYSTORE_BASE64" | base64 -d > /tmp/apqora-release.jks
+          if [ -n "$APQORA_KEYSTORE_BASE64" ] && [ -n "$APQORA_KEYSTORE_PASSWORD" ] && [ -n "$APQORA_KEY_ALIAS" ] && [ -n "$APQORA_KEY_PASSWORD" ]; then
+            printf '%s' "$APQORA_KEYSTORE_BASE64" | tr -d '[:space:]' | base64 -d > /tmp/apqora-release.jks
             APQORA_KEYSTORE_PATH=/tmp/apqora-release.jks gradle assembleRelease --no-daemon
           else
+            echo "::notice::Release keystore secrets not fully configured; building installable debug-signed APK."
             gradle assembleDebug --no-daemon
           fi
       - name: Upload APK artifact
@@ -924,13 +946,13 @@ Place your \`google-services.json\` inside \`app/\` and apply the \`com.google.g
     root.file(filePath, content);
   }
 
-  // Embed user-uploaded app icon if supplied as safe image data URL
-  if (config.iconDataUrl && config.iconDataUrl.startsWith('data:image/png;base64,')) {
-    const base64Data = config.iconDataUrl.split(',')[1];
-    if (base64Data && base64Data.length < 2_500_000) {
-      root.file('app/src/main/res/drawable-nodpi/apqora_custom_icon.png', Buffer.from(base64Data, 'base64'));
-      logs.push(logEntry('info', 'branding', 'Embedded uploaded PNG app icon into res/drawable-nodpi/.'));
-    }
+  // Embed user-uploaded app icon if supplied as valid PNG data URL
+  const customPngBuffer = extractValidPngBuffer(config.iconDataUrl);
+  if (customPngBuffer) {
+    root.file('app/src/main/res/drawable-nodpi/apqora_custom_icon.png', customPngBuffer);
+    logs.push(logEntry('info', 'branding', 'Embedded validated PNG app icon into res/drawable-nodpi/.'));
+  } else if (config.iconDataUrl) {
+    logs.push(logEntry('warn', 'branding', 'Uploaded icon skipped (must be a valid PNG data URL); using default vector launcher icon.'));
   }
 
   logs.push(logEntry('info', 'manifest', `Applied ${config.permissions.length} explicit Android permission(s).`));
