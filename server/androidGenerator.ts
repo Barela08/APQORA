@@ -78,6 +78,14 @@ function buildManifestXml(config: AppConfig): string {
         </service>`
     : '';
 
+  const hasCustomPngIcon = Boolean(
+    config.iconDataUrl &&
+      config.iconDataUrl.startsWith('data:image/png;base64,') &&
+      (config.iconDataUrl.split(',')[1]?.length ?? 0) > 0 &&
+      (config.iconDataUrl.split(',')[1]?.length ?? 0) < 2_500_000
+  );
+  const iconRef = hasCustomPngIcon ? '@drawable/apqora_custom_icon' : '@drawable/ic_launcher_foreground';
+
   return `<?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
@@ -86,10 +94,10 @@ ${hardwareFeatures.length > 0 ? '\n' + hardwareFeatures.join('\n') : ''}
 
     <application
         android:allowBackup="false"
-        android:icon="@drawable/ic_launcher_foreground"
+        android:icon="${iconRef}"
         android:label="@string/app_name"
         android:networkSecurityConfig="@xml/network_security_config"
-        android:roundIcon="@drawable/ic_launcher_foreground"
+        android:roundIcon="${iconRef}"
         android:supportsRtl="true"
         android:theme="@style/Theme.ApqoraApp"
         android:usesCleartextTraffic="false">
@@ -297,7 +305,11 @@ ${originsKotlin}
                         true
                     }
                     "system_browser" -> {
-                        startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+                        try {
+                            startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+                        } catch (_: Exception) {
+                            Toast.makeText(this@MainActivity, "No app available to open link.", Toast.LENGTH_SHORT).show()
+                        }
                         true
                     }
                     else -> false
@@ -341,7 +353,11 @@ ${originsKotlin}
                 filePathCallback?.onReceiveValue(null)
                 filePathCallback = callback
                 return try {
-                    val intent = params?.createIntent() ?: return false
+                    val intent = params?.createIntent()
+                    if (intent == null) {
+                        filePathCallback = null
+                        return false
+                    }
                     fileChooserLauncher.launch(intent)
                     true
                 } catch (_: Exception) {
@@ -651,7 +667,7 @@ dependencyResolutionManagement {
         mavenCentral()
     }
 }
-rootProject.name = "${sanitizeKotlinString(config.appName)}"
+rootProject.name = "${rootName}"
 include(":app")
 `,
     'build.gradle.kts': `plugins {
