@@ -2,11 +2,11 @@ import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
 import JSZip from 'jszip';
-import type { AppConfig, BuildLogEntry } from '../src/lib/types';
-import { PERMISSION_CATALOG } from '../src/lib/types';
-import { escapeXml } from '../src/lib/validation';
-import { ARTIFACTS_DIR } from './store';
-import { resolveSafeChildPath } from './security';
+import type { AppConfig, BuildLogEntry } from '../src/lib/types.js';
+import { PERMISSION_CATALOG } from '../src/lib/types.js';
+import { escapeXml } from '../src/lib/validation.js';
+import { ARTIFACTS_DIR } from './store.js';
+import { resolveSafeChildPath } from './security.js';
 
 export interface GeneratedProjectResult {
   relativePath: string;

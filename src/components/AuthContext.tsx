@@ -567,6 +567,11 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           'Backend API endpoint (/api/*) is unavailable on this deployment. Redeploy with api/index.ts + vercel.json (or set VITE_API_BASE_URL to your backend host).'
         );
       }
+      if (res.status === 403 && !isJson) {
+        throw new Error(
+          'API request was blocked by a hosting firewall/security challenge (403). Disable Vercel Attack Challenge Mode or allow /api/* routes in Vercel Firewall.'
+        );
+      }
       throw new Error(typeof data.error === 'string' ? data.error : `Request failed (${res.status})`);
     }
     return data as T;

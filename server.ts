@@ -2,7 +2,7 @@ import 'dotenv/config';
 import express from 'express';
 import path from 'path';
 import { createServer as createViteServer } from 'vite';
-import { createApiApp } from './server/apiApp';
+import { createApiApp } from './server/apiApp.js';
 
 const PORT = Number(process.env.PORT || 3000);
 

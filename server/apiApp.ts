@@ -4,18 +4,18 @@ import path from 'path';
 import express, { type Request, type Response, type NextFunction } from 'express';
 import QRCode from 'qrcode';
 import { z } from 'zod';
-import { ARTIFACTS_DIR, DATA_DIR, newId } from './store';
+import { ARTIFACTS_DIR, DATA_DIR, newId } from './store.js';
 import {
   analyzeWebsiteSafely,
   createRateLimiter,
   resolveSafeChildPath,
-} from './security';
-import { generateAndroidProjectZip } from './androidGenerator';
+} from './security.js';
+import { generateAndroidProjectZip } from './androidGenerator.js';
 import {
   compileSignedApkLocally,
   dispatchToExternalWorker,
-} from './apkBuilder';
-import { probeEnvironment } from './workerProbe';
+} from './apkBuilder.js';
+import { probeEnvironment } from './workerProbe.js';
 import {
   buildBrandedEmail,
   consumeVerificationToken,
@@ -27,24 +27,24 @@ import {
   saveSmtpSettings,
   sendMailAndLog,
   testSmtpConnection,
-} from './mailer';
+} from './mailer.js';
 import {
   getFirebaseProjectId,
   verifyFirebaseIdToken,
   type VerifiedFirebaseUser,
-} from './firebaseAuth';
+} from './firebaseAuth.js';
 import {
   isValidHexColor,
   isValidPackageName,
   isValidSemver,
   isValidVersionCode,
   isValidWebsiteUrl,
-} from '../src/lib/validation';
+} from '../src/lib/validation.js';
 import {
   isBootstrappedSuperAdminEmail,
   type AppConfig,
   type BuildLogEntry,
-} from '../src/lib/types';
+} from '../src/lib/types.js';
 
 declare global {
   namespace Express {

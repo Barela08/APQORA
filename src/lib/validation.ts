@@ -1,4 +1,4 @@
-import type { AdminRoleType, UserRole } from './types';
+import type { AdminRoleType, UserRole } from './types.js';
 
 export const PACKAGE_NAME_REGEX = /^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*){2,}$/;
 export const SEMVER_REGEX = /^\d+\.\d+(\.\d+)?(-[a-zA-Z0-9.]+)?$/;

@@ -2,10 +2,10 @@ import { execFile } from 'child_process';
 import fs from 'fs';
 import path from 'path';
 import { promisify } from 'util';
-import type { EnvironmentProbeResult, IntegrationStatus } from '../src/lib/types';
-import { getFirebaseProjectId } from './firebaseAuth';
-import { getPublicSmtpStatus } from './mailer';
-import { ARTIFACTS_DIR } from './store';
+import type { EnvironmentProbeResult, IntegrationStatus } from '../src/lib/types.js';
+import { getFirebaseProjectId } from './firebaseAuth.js';
+import { getPublicSmtpStatus } from './mailer.js';
+import { ARTIFACTS_DIR } from './store.js';
 
 const execFileAsync = promisify(execFile);
 

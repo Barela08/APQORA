@@ -3,8 +3,8 @@ import dns from 'dns/promises';
 import net from 'net';
 import path from 'path';
 import type { Request, Response, NextFunction } from 'express';
-import { isBlockedHostname, isPrivateOrReservedIp, isValidWebsiteUrl } from '../src/lib/validation';
-import type { WebsiteAnalysis } from '../src/lib/types';
+import { isBlockedHostname, isPrivateOrReservedIp, isValidWebsiteUrl } from '../src/lib/validation.js';
+import type { WebsiteAnalysis } from '../src/lib/types.js';
 
 // SESSION_SECRET read from env with safe ephemeral CSPRNG fallback (never hardcoded)
 const SESSION_SECRET = process.env.SESSION_SECRET && process.env.SESSION_SECRET.length >= 16

@@ -4,10 +4,10 @@ import fs from 'fs';
 import path from 'path';
 import { promisify } from 'util';
 import JSZip from 'jszip';
-import type { AppConfig, BuildLogEntry } from '../src/lib/types';
-import { ARTIFACTS_DIR } from './store';
-import { resolveSafeChildPath } from './security';
-import { generateAndroidProjectZip } from './androidGenerator';
+import type { AppConfig, BuildLogEntry } from '../src/lib/types.js';
+import { ARTIFACTS_DIR } from './store.js';
+import { resolveSafeChildPath } from './security.js';
+import { generateAndroidProjectZip } from './androidGenerator.js';
 
 const execFileAsync = promisify(execFile);
 

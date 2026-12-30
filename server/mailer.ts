@@ -2,8 +2,8 @@ import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
 import nodemailer, { type Transporter } from 'nodemailer';
-import { DATA_DIR, newId } from './store';
-import type { MailLogRecord, MailLogType, SmtpSettingsPublic } from '../src/lib/types';
+import { DATA_DIR, newId } from './store.js';
+import type { MailLogRecord, MailLogType, SmtpSettingsPublic } from '../src/lib/types.js';
 
 export interface SmtpConfigStored {
   host: string;
