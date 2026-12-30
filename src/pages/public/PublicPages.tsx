@@ -1,201 +1,160 @@
 import React, { useState } from 'react';
 import { Link } from 'react-router-dom';
-import { Check, ChevronDown, ChevronUp, Shield, Terminal, Layers, Globe } from 'lucide-react';
+import { useForm } from 'react-hook-form';
+import { zodResolver } from '@hookform/resolvers/zod';
+import { z } from 'zod';
+import {
+  CheckCircle2,
+  Download,
+  ExternalLink,
+  Loader2,
+  ShieldCheck,
+} from 'lucide-react';
 import { PublicLayout } from '../../components/PublicLayout';
-import { ApqoraLogo } from '../../components/ApqoraLogo';
-import { useAuth } from '../../components/AuthContext';
+import {
+  ApqoraLogo,
+  getApqoraSvgMarkup,
+  type ApqoraLogoVariant,
+} from '../../components/ApqoraLogo';
 import { PERMISSION_CATALOG } from '../../lib/types';
+import { submitInquiry } from '../../lib/firestoreData';
+import { useAuth } from '../../components/AuthContext';
 
-export const FeaturesPage: React.FC = () => (
-  <PublicLayout>
-    <div className="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 py-16 space-y-14">
-      <div className="max-w-2xl">
-        <p className="text-sm font-medium text-emerald-700 dark:text-emerald-400 mb-2">APQORA by HackifyPro</p>
-        <h1 className="text-3xl sm:text-4xl font-display font-bold tracking-tight text-slate-900 dark:text-white">
-          Platform features
-        </h1>
-        <p className="mt-3 text-slate-600 dark:text-slate-400 leading-relaxed">
-          Every configuration option directly generates native Kotlin code, AndroidManifest permissions, resource XML, and Gradle build metadata.
-        </p>
-      </div>
+export const FeaturesPage: React.FC = () => {
+  const { user } = useAuth();
+  return (
+    <PublicLayout>
+      <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-16 space-y-16">
+        <div className="max-w-3xl space-y-4">
+          <p className="text-xs font-semibold tracking-[0.14em] uppercase text-emerald-700 dark:text-emerald-400">
+            Platform Capabilities
+          </p>
+          <h1 className="text-4xl font-display font-extrabold tracking-tight text-slate-900 dark:text-white">
+            Every native capability included — no subscription locks
+          </h1>
+          <p className="text-base text-slate-600 dark:text-slate-400 leading-relaxed">
+            APQORA packages your website as-is inside a production-oriented Android Kotlin WebView shell. Usage limits, if needed, are managed solely through administrator settings.
+          </p>
+        </div>
 
-      <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-        {[
-          { Icon: Globe, title: 'Live Website Analysis', desc: 'Checks HTTP status, HTTPS validity, redirect chains (up to 5 hops), title, meta description, theme color, and favicon with strict private-IP protection.' },
-          { Icon: Shield, title: 'Fail-Closed WebView Security', desc: 'Cancels invalid SSL certificates, blocks cleartext HTTP traffic, enforces mixed-content restrictions, and limits the JavaScript bridge strictly to your allowed origins.' },
-          { Icon: Layers, title: 'Real Android Project Output', desc: 'Generates Kotlin MainActivity, ApqoraBridge, ApqoraMessagingService (optional FCM), network_security_config.xml, file_paths.xml, offline.html, and Gradle Kotlin DSL scripts.' },
-          { Icon: Terminal, title: 'CI-Ready Signing Workflow', desc: 'Bundles .github/workflows/build-apk.yml inside every generated archive so you can compile and sign release APKs cleanly on GitHub Actions or any Linux Android SDK worker.' },
-        ].map(({ Icon, title, desc }) => (
-          <div key={title} className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0F172A] p-6">
-            <Icon className="w-5 h-5 text-emerald-700 dark:text-emerald-400 mb-3" />
-            <h2 className="text-lg font-display font-bold text-slate-900 dark:text-white">{title}</h2>
-            <p className="mt-2 text-sm text-slate-600 dark:text-slate-400 leading-relaxed">{desc}</p>
-          </div>
-        ))}
-      </div>
-
-      <div className="space-y-4">
-        <h2 className="text-2xl font-display font-bold text-slate-900 dark:text-white">Supported Android permissions</h2>
-        <div className="overflow-x-auto rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0F172A]">
-          <table className="w-full text-left text-sm">
-            <thead>
-              <tr className="border-b border-slate-200 dark:border-slate-800 text-xs text-slate-500 dark:text-slate-400">
-                <th className="py-3 px-4 font-semibold">Permission</th>
-                <th className="py-3 px-4 font-semibold">Android Constant</th>
-                <th className="py-3 px-4 font-semibold">Prompt Type</th>
-                <th className="py-3 px-4 font-semibold">Minimum Plan</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-100 dark:divide-slate-800/70">
-              {PERMISSION_CATALOG.map((p) => (
-                <tr key={p.id}>
-                  <td className="py-3 px-4 font-medium text-slate-900 dark:text-white">
-                    <div>{p.label}</div>
-                    <div className="text-xs text-slate-500 dark:text-slate-400 font-normal">{p.description}</div>
-                  </td>
-                  <td className="py-3 px-4 font-mono text-xs text-slate-600 dark:text-slate-300">{p.androidPermission}</td>
-                  <td className="py-3 px-4 text-xs text-slate-600 dark:text-slate-400">
-                    {p.requiresRuntime ? 'Runtime on use' : 'Install-time'}
-                  </td>
-                  <td className="py-3 px-4 text-xs font-medium capitalize text-slate-700 dark:text-slate-300">{p.minPlan}</td>
+        <div className="space-y-4">
+          <h2 className="text-xl font-display font-bold text-slate-900 dark:text-white">
+            Android Permission Catalog
+          </h2>
+          <div className="overflow-x-auto rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0F172A]">
+            <table className="w-full text-left text-sm">
+              <thead className="border-b border-slate-200 dark:border-slate-800 text-xs uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                <tr>
+                  <th className="py-3.5 px-4 font-semibold">Capability</th>
+                  <th className="py-3.5 px-4 font-semibold">Android Permission</th>
+                  <th className="py-3.5 px-4 font-semibold">Prompt Type</th>
+                  <th className="py-3.5 px-4 font-semibold">Purpose</th>
                 </tr>
-              ))}
-            </tbody>
-          </table>
+              </thead>
+              <tbody className="divide-y divide-slate-100 dark:divide-slate-800/80">
+                {PERMISSION_CATALOG.map((perm) => (
+                  <tr key={perm.id}>
+                    <td className="py-3.5 px-4 font-medium text-slate-900 dark:text-white whitespace-nowrap">
+                      {perm.label}
+                    </td>
+                    <td className="py-3.5 px-4 font-mono text-xs text-slate-600 dark:text-slate-400 whitespace-nowrap">
+                      {perm.androidPermission}
+                    </td>
+                    <td className="py-3.5 px-4 text-xs text-slate-600 dark:text-slate-300 whitespace-nowrap">
+                      {perm.requiresRuntime ? 'Runtime prompt' : 'Install-time'}
+                    </td>
+                    <td className="py-3.5 px-4 text-xs text-slate-600 dark:text-slate-400">
+                      {perm.description}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0F172A] p-8 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-6">
+          <div>
+            <h2 className="text-xl font-display font-bold text-slate-900 dark:text-white">
+              Ready to wrap your website?
+            </h2>
+            <p className="text-sm text-slate-600 dark:text-slate-400 mt-1">
+              Start with live URL inspection, configure native Android permissions, and compile a verified signed APK through your build worker.
+            </p>
+          </div>
+          <Link
+            to={user ? '/dashboard/create' : '/register'}
+            className="px-5 py-2.5 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white text-sm font-semibold whitespace-nowrap shrink-0"
+          >
+            {user ? 'Create New App' : 'Create Account'}
+          </Link>
         </div>
       </div>
-    </div>
-  </PublicLayout>
-);
+    </PublicLayout>
+  );
+};
 
-export const HowItWorksPage: React.FC = () => (
-  <PublicLayout>
-    <div className="max-w-5xl mx-auto px-4 sm:px-6 lg:px-8 py-16 space-y-10">
-      <div className="max-w-2xl">
-        <h1 className="text-3xl sm:text-4xl font-display font-bold tracking-tight text-slate-900 dark:text-white">
-          How APQORA works
-        </h1>
-        <p className="mt-3 text-slate-600 dark:text-slate-400">
-          From live website URL to verified Android project archive, permanent download link, and signed APK compilation.
-        </p>
-      </div>
-      <ol className="space-y-4">
-        {[
-          { step: '01', title: 'Analyze your existing website', body: 'Enter your HTTPS URL. APQORA verifies reachability, redirects, SSL protocol, metadata, and favicon without modifying a single byte of your website.' },
-          { step: '02', title: 'Configure identity & branding', body: 'Set application name, reverse-domain package ID, semantic version name, integer version code, orientation, status/navigation bar colors, splash screen background, and optional PNG app icon.' },
-          { step: '03', title: 'Select explicit permissions', body: 'Enable only the Android permissions your website genuinely uses—Camera, Microphone, Location, Notifications, File Access, Media, or Haptic Feedback. Runtime permissions prompt only when invoked.' },
-          { step: '04', title: 'Configure native WebView behavior', body: 'Set external link handling, back button behavior, file upload/download support, Android share sheet, pull-to-refresh, deep link schemes, offline screen copy, and allowed origin allowlists.' },
-          { step: '05', title: 'Generate, verify & distribute', body: 'APQORA produces a real Kotlin/Gradle project ZIP with SHA-256 checksum, permanent download endpoint, and scannable QR code. When connected to a Linux Android SDK + Keystore build worker (or via the included GitHub Actions workflow), it compiles and signs the release APK.' },
-        ].map((item) => (
-          <li key={item.step} className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0F172A] p-6 flex gap-5">
-            <span className="font-mono text-lg font-semibold text-emerald-700 dark:text-emerald-400 tabular-nums shrink-0">
-              {item.step}
-            </span>
-            <div>
-              <h2 className="text-lg font-display font-bold text-slate-900 dark:text-white">{item.title}</h2>
-              <p className="mt-1.5 text-sm text-slate-600 dark:text-slate-400 leading-relaxed">{item.body}</p>
-            </div>
-          </li>
-        ))}
-      </ol>
-      <div className="pt-4">
-        <Link to="/register" className="inline-flex items-center px-5 py-2.5 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white text-sm font-semibold">
-          Create your account
-        </Link>
-      </div>
-    </div>
-  </PublicLayout>
-);
-
-export const PricingPage: React.FC = () => {
-  const { publicConfig, user } = useAuth();
-  const [cycle, setCycle] = useState<'monthly' | 'yearly'>('monthly');
-  const plans = publicConfig?.plans || [];
+export const HowItWorksPage: React.FC = () => {
+  const steps = [
+    {
+      num: '01',
+      title: 'Enter & analyze your website URL',
+      body: 'APQORA runs an SSRF-protected server check against your live HTTPS site, collecting status code, redirects, page title, theme color, favicon, and security warnings.',
+    },
+    {
+      num: '02',
+      title: 'Configure identity & branding',
+      body: 'Set your Android application name, reverse-domain package ID, version name/code, custom launcher icon, splash background, tagline, duration, and status bar colors.',
+    },
+    {
+      num: '03',
+      title: 'Select permissions & WebView behavior',
+      body: 'Toggle camera, microphone, location, file picker, downloads, native sharing, pull-to-refresh, back navigation, external links, deep links, and push notification readiness.',
+    },
+    {
+      num: '04',
+      title: 'Compile, sign & validate the APK',
+      body: 'An attached local Android SDK host or external build worker compiles with Gradle, signs the release APK, and validates its manifest, DEX bytecode, and signature block before completion. If no worker is connected, APQORA reports an honest worker error rather than faking an APK.',
+    },
+    {
+      num: '05',
+      title: 'Distribute via public link & QR code',
+      body: 'Each verified APK receives one immutable public URL (/download/:token) that requires no login, plus a matching QR PNG image, SHA-256 verification header, download tracking, and administrator revocation controls.',
+    },
+  ];
 
   return (
     <PublicLayout>
-      <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-16 space-y-12">
-        <div className="flex flex-col md:flex-row md:items-end justify-between gap-6">
-          <div className="max-w-2xl">
-            <h1 className="text-3xl sm:text-4xl font-display font-bold tracking-tight text-slate-900 dark:text-white">
-              Pricing &amp; plans
-            </h1>
-            <p className="mt-3 text-slate-600 dark:text-slate-400">
-              Plans, limits, and feature entitlements are strictly enforced on the server and editable live inside the APQORA Admin Panel.
-            </p>
-          </div>
-
-          <div className="inline-flex items-center gap-1 p-1 rounded-lg bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 self-start">
-            <button
-              type="button"
-              onClick={() => setCycle('monthly')}
-              className={`px-3 py-1.5 text-xs font-medium rounded-md cursor-pointer ${
-                cycle === 'monthly'
-                  ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-sm'
-                  : 'text-slate-600 dark:text-slate-400'
-              }`}
-            >
-              Monthly
-            </button>
-            <button
-              type="button"
-              onClick={() => setCycle('yearly')}
-              className={`px-3 py-1.5 text-xs font-medium rounded-md cursor-pointer ${
-                cycle === 'yearly'
-                  ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-sm'
-                  : 'text-slate-600 dark:text-slate-400'
-              }`}
-            >
-              Yearly
-            </button>
-          </div>
+      <div className="max-w-4xl mx-auto px-4 sm:px-6 lg:px-8 py-16 space-y-12">
+        <div className="space-y-3">
+          <p className="text-xs font-semibold tracking-[0.14em] uppercase text-emerald-700 dark:text-emerald-400">
+            Workflow
+          </p>
+          <h1 className="text-4xl font-display font-extrabold tracking-tight text-slate-900 dark:text-white">
+            How APQORA builds your Android app
+          </h1>
+          <p className="text-base text-slate-600 dark:text-slate-400 leading-relaxed">
+            Built by HackifyPro to preserve your original website intact while providing genuine Android packaging and transparent build diagnostics.
+          </p>
         </div>
 
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-6">
-          {plans.map((plan) => {
-            const price = cycle === 'yearly' ? plan.priceYearlyUsd : plan.priceMonthlyUsd;
-            return (
-              <div
-                key={plan.id}
-                className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0F172A] p-6 flex flex-col justify-between"
-              >
-                <div>
-                  <h2 className="text-xl font-display font-bold text-slate-900 dark:text-white">{plan.name}</h2>
-                  <p className="mt-1 text-xs text-slate-500 dark:text-slate-400 min-h-[32px]">{plan.tagline}</p>
-                  <div className="mt-5 flex items-baseline gap-1">
-                    <span className="text-4xl font-display font-bold tabular-nums text-slate-900 dark:text-white">
-                      ${price}
-                    </span>
-                    <span className="text-xs text-slate-500 dark:text-slate-400">
-                      / {cycle === 'yearly' ? 'year' : 'month'}
-                    </span>
-                  </div>
-                  <div className="mt-2 text-xs text-slate-600 dark:text-slate-400 tabular-nums">
-                    {plan.maxApps} apps · {plan.maxBuildsPerMonth} builds/mo
-                  </div>
-                  <ul className="mt-6 space-y-2.5 text-sm text-slate-600 dark:text-slate-300">
-                    {plan.highlights.map((h) => (
-                      <li key={h} className="flex items-start gap-2">
-                        <Check className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
-                        <span>{h}</span>
-                      </li>
-                    ))}
-                  </ul>
-                </div>
-                <Link
-                  to={user ? '/dashboard/billing' : '/register'}
-                  className="mt-8 w-full inline-flex items-center justify-center px-4 py-2.5 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white text-sm font-semibold transition-colors"
-                >
-                  {price === 0 ? 'Get Started Free' : `Choose ${plan.name}`}
-                </Link>
+        <ol className="divide-y divide-slate-200 dark:divide-slate-800 border-t border-b border-slate-200 dark:border-slate-800">
+          {steps.map((s) => (
+            <li key={s.num} className="py-7 flex gap-6">
+              <span className="font-mono text-sm font-bold text-emerald-700 dark:text-emerald-400 tabular-nums shrink-0 pt-0.5">
+                {s.num}
+              </span>
+              <div className="space-y-1.5">
+                <h2 className="text-lg font-display font-bold text-slate-900 dark:text-white">
+                  {s.title}
+                </h2>
+                <p className="text-sm text-slate-600 dark:text-slate-400 leading-relaxed">
+                  {s.body}
+                </p>
               </div>
-            );
-          })}
-        </div>
-
-        <p className="text-xs text-slate-500 dark:text-slate-400">
-          Note: Paid upgrades remain in pending verification status until a configured payment provider confirms settlement or an administrator verifies your invoice reference. APQORA never simulates paid subscriptions.
-        </p>
+            </li>
+          ))}
+        </ol>
       </div>
     </PublicLayout>
   );
@@ -204,205 +163,292 @@ export const PricingPage: React.FC = () => {
 export const DocsPage: React.FC = () => (
   <PublicLayout>
     <div className="max-w-4xl mx-auto px-4 sm:px-6 lg:px-8 py-16 space-y-10">
-      <div>
-        <h1 className="text-3xl sm:text-4xl font-display font-bold tracking-tight text-slate-900 dark:text-white">
+      <div className="space-y-3">
+        <p className="text-xs font-semibold tracking-[0.14em] uppercase text-emerald-700 dark:text-emerald-400">
           Documentation
+        </p>
+        <h1 className="text-4xl font-display font-extrabold tracking-tight text-slate-900 dark:text-white">
+          Technical &amp; Build Reference
         </h1>
-        <p className="mt-3 text-slate-600 dark:text-slate-400">
-          Architecture overview, Android SDK worker setup, signing configuration, and security safeguards for APQORA (a product of HackifyPro).
+        <p className="text-sm text-slate-600 dark:text-slate-400 leading-relaxed">
+          Reference guides for compiling exported APQORA Gradle projects, configuring release signing, and connecting Firebase services.
         </p>
       </div>
 
-      <section className="space-y-3">
-        <h2 className="text-xl font-display font-bold text-slate-900 dark:text-white">1. Dedicated Android SDK build worker</h2>
+      <section className="space-y-3 border-t border-slate-200 dark:border-slate-800 pt-8">
+        <h2 className="text-xl font-display font-bold text-slate-900 dark:text-white">
+          1. Connecting an Android APK Build Worker
+        </h2>
         <p className="text-sm text-slate-600 dark:text-slate-400 leading-relaxed">
-          Android Gradle builds require OpenJDK 17, Gradle 8.7+, and Android SDK Build-Tools 34. Because standard serverless environments do not ship these binaries, APQORA honestly probes the host and generates a complete Kotlin/Gradle project ZIP when no Android SDK worker is attached.
+          To compile genuine, signed, installable APKs from this web platform, deploy the included container in <span className="font-mono text-xs">/worker/Dockerfile</span> (OpenJDK 17, Gradle 8.7, Android SDK Build-Tools 34.0.0) and configure two server environment variables:
         </p>
-        <pre className="p-4 rounded-xl bg-slate-900 text-slate-100 text-xs font-mono overflow-x-auto leading-relaxed">
-{`# Generate release signing keystore on a secure worker host
-keytool -genkey -v -keystore apqora-release.jks \\
-  -keyalg RSA -keysize 2048 -validity 10000 -alias apqora
-
-# Export server-only environment variables
-ANDROID_SDK_ROOT=/opt/android-sdk
-APQORA_KEYSTORE_PATH=/etc/apqora/apqora-release.jks
-APQORA_KEYSTORE_PASSWORD=your_keystore_password
-APQORA_KEY_ALIAS=apqora
-APQORA_KEY_PASSWORD=your_key_password
-
-# Compile inside any extracted APQORA project ZIP
-gradle assembleRelease`}
+        <pre className="rounded-lg bg-slate-900 text-slate-100 p-4 text-xs font-mono overflow-x-auto leading-relaxed">
+{`APQORA_BUILD_WORKER_URL=https://your-worker-host.example.com
+APQORA_BUILD_WORKER_SECRET=your-long-random-bearer-secret`}
         </pre>
-      </section>
-
-      <section className="space-y-3">
-        <h2 className="text-xl font-display font-bold text-slate-900 dark:text-white">2. Origin-restricted JavaScript bridge</h2>
-        <p className="text-sm text-slate-600 dark:text-slate-400 leading-relaxed">
-          Web pages running on an explicitly allowlisted origin can invoke supported native Android features exposed under <code className="font-mono text-xs px-1.5 py-0.5 rounded bg-slate-200 dark:bg-slate-800">window.ApqoraNative</code>:
-        </p>
-        <pre className="p-4 rounded-xl bg-slate-900 text-slate-100 text-xs font-mono overflow-x-auto leading-relaxed">
-{`// Trigger native Android share sheet (when enabled)
-window.ApqoraNative?.shareText("Check this out", "Shared from app", window.location.href);
-
-// Trigger bounded haptic vibration 10ms–400ms (when VIBRATE permission enabled)
-window.ApqoraNative?.vibrate(40);`}
-        </pre>
-      </section>
-
-      <section className="space-y-3">
-        <h2 className="text-xl font-display font-bold text-slate-900 dark:text-white">3. Push notifications (FCM)</h2>
-        <p className="text-sm text-slate-600 dark:text-slate-400 leading-relaxed">
-          Browser web-push notifications do not automatically become native Android push notifications. To enable real FCM delivery, select the Push Notifications permission in the wizard, supply your project&apos;s <code className="font-mono text-xs px-1.5 py-0.5 rounded bg-slate-200 dark:bg-slate-800">google-services.json</code> inside <code className="font-mono text-xs px-1.5 py-0.5 rounded bg-slate-200 dark:bg-slate-800">app/</code> before compiling, and configure <code className="font-mono text-xs px-1.5 py-0.5 rounded bg-slate-200 dark:bg-slate-800">FCM_SERVER_KEY</code> on your backend sender.
+        <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
+          Developers may also use the optional <strong>Developer Option → Export Source ZIP</strong> action on the build error screen to inspect or compile the Kotlin/Gradle project manually in Android Studio.
         </p>
       </section>
 
-      <section className="space-y-3">
-        <h2 className="text-xl font-display font-bold text-slate-900 dark:text-white">4. GitHub Actions compilation</h2>
+      <section className="space-y-3 border-t border-slate-200 dark:border-slate-800 pt-8">
+        <h2 className="text-xl font-display font-bold text-slate-900 dark:text-white">
+          2. Firebase Authentication Setup
+        </h2>
         <p className="text-sm text-slate-600 dark:text-slate-400 leading-relaxed">
-          Every generated project ZIP includes <code className="font-mono text-xs px-1.5 py-0.5 rounded bg-slate-200 dark:bg-slate-800">.github/workflows/build-apk.yml</code> so teams can build signed APKs automatically on Ubuntu runners without maintaining local build servers.
+          APQORA uses real Firebase Authentication for Google Sign-In and Email/Password accounts. In your Firebase Console under <strong>Authentication → Sign-in method</strong>, ensure both <strong>Google</strong> and <strong>Email/Password</strong> providers are enabled and add your hosting domain under Authorized Domains.
         </p>
+      </section>
+
+      <section className="space-y-3 border-t border-slate-200 dark:border-slate-800 pt-8">
+        <h2 className="text-xl font-display font-bold text-slate-900 dark:text-white">
+          3. Push Notifications (FCM)
+        </h2>
+        <p className="text-sm text-slate-600 dark:text-slate-400 leading-relaxed">
+          Enabling Push Notifications adds <span className="font-mono text-xs">android.permission.POST_NOTIFICATIONS</span> and Firebase Messaging stubs in the exported Android project. Place your own <span className="font-mono text-xs">google-services.json</span> inside <span className="font-mono text-xs">app/</span> before compiling a release APK.
+        </p>
+      </section>
+
+      <section className="space-y-3 border-t border-slate-200 dark:border-slate-800 pt-8">
+        <h2 className="text-xl font-display font-bold text-slate-900 dark:text-white">
+          4. WebView Security Architecture
+        </h2>
+        <ul className="space-y-2 text-sm text-slate-600 dark:text-slate-400 list-disc pl-5">
+          <li>HTTPS enforcement enabled by default; cleartext traffic blocked.</li>
+          <li>JavaScript bridge verifies active origin before dispatching native actions.</li>
+          <li>Server-side website analyzer resolves DNS and rejects private/loopback IP ranges.</li>
+          <li>Every backend API route verifies a real Firebase ID token signature (RS256).</li>
+        </ul>
       </section>
     </div>
   </PublicLayout>
 );
 
 export const FaqPage: React.FC = () => {
-  const [openIdx, setOpenIdx] = useState<number | null>(0);
   const faqs = [
-    { q: 'Does APQORA modify or redesign my existing website?', a: 'No. Your original website remains hosted and untouched on your own infrastructure. The generated Android app loads your HTTPS URL inside a native WebView with optional Android capabilities.' },
-    { q: 'Why does my build show "Source Ready (Worker Required)" instead of a compiled APK?', a: 'This environment does not have OpenJDK, Gradle, Android SDK, or a release signing keystore installed. Rather than generating a fake APK binary, APQORA generates a genuine, compilable Kotlin/Gradle Android Studio project ZIP with SHA-256 verification and a ready GitHub Actions workflow.' },
-    { q: 'Are download links and QR codes permanent?', a: 'Yes. Each build receives one immutable artifact file, one permanent /api/downloads/:token endpoint, and one QR code pointing directly to that URL. Rebuilding a new version creates a separate artifact without overwriting older builds.' },
-    { q: 'Who owns APQORA?', a: 'APQORA is a product of HackifyPro.' },
-    { q: 'Are paid subscriptions simulated?', a: 'No. When no payment provider secret is configured, plan upgrade requests are saved as pending_verification until settled by a configured payment provider or approved with a verified invoice reference by an administrator.' },
+    {
+      q: 'Are there subscription tiers or locked Android features?',
+      a: 'No. Every account has access to the full set of Android permissions and WebView capabilities. Operational usage limits are managed centrally by platform administrators.',
+    },
+    {
+      q: 'Will APQORA redesign my website?',
+      a: 'No. APQORA wraps your existing live website inside a native Android Kotlin WebView so your content, layout, authentication, and backend continue working identically.',
+    },
+    {
+      q: 'What happens if no Android build worker is connected?',
+      a: 'Honesty matters. APQORA never renames a ZIP file to .apk or fakes a successful APK build. If neither a local Android SDK nor an external build worker (APQORA_BUILD_WORKER_URL) is configured, the build clearly fails with worker setup instructions and an optional developer source export.',
+    },
+    {
+      q: 'Do visitors need to log in to download an APK from a shared link or QR code?',
+      a: 'No. Each verified signed APK gets one permanent public link (/download/:token) and matching QR code. Anyone with the link can download the APK directly without logging in, unless an administrator revokes the link.',
+    },
+    {
+      q: 'Who builds and maintains APQORA?',
+      a: 'APQORA is a product of HackifyPro.',
+    },
   ];
 
   return (
     <PublicLayout>
-      <div className="max-w-3xl mx-auto px-4 sm:px-6 lg:px-8 py-16 space-y-8">
-        <div>
-          <h1 className="text-3xl font-display font-bold tracking-tight text-slate-900 dark:text-white">
-            Frequently asked questions
-          </h1>
-          <p className="mt-2 text-sm text-slate-600 dark:text-slate-400">
-            Straightforward answers about APQORA builds, security, and subscriptions.
+      <div className="max-w-3xl mx-auto px-4 sm:px-6 lg:px-8 py-16 space-y-10">
+        <div className="space-y-3">
+          <p className="text-xs font-semibold tracking-[0.14em] uppercase text-emerald-700 dark:text-emerald-400">
+            FAQ
           </p>
+          <h1 className="text-4xl font-display font-extrabold tracking-tight text-slate-900 dark:text-white">
+            Frequently Asked Questions
+          </h1>
         </div>
 
-        <div className="divide-y divide-slate-200 dark:divide-slate-800 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0F172A]">
-          {faqs.map((item, idx) => {
-            const expanded = openIdx === idx;
-            return (
-              <div key={item.q}>
-                <button
-                  type="button"
-                  aria-expanded={expanded}
-                  onClick={() => setOpenIdx(expanded ? null : idx)}
-                  className="w-full px-6 py-4 flex items-center justify-between gap-4 text-left cursor-pointer"
-                >
-                  <span className="text-sm font-semibold text-slate-900 dark:text-white">{item.q}</span>
-                  {expanded ? (
-                    <ChevronUp className="w-4 h-4 text-slate-500 shrink-0" />
-                  ) : (
-                    <ChevronDown className="w-4 h-4 text-slate-500 shrink-0" />
-                  )}
-                </button>
-                {expanded && (
-                  <p className="px-6 pb-5 text-sm text-slate-600 dark:text-slate-400 leading-relaxed">{item.a}</p>
-                )}
-              </div>
-            );
-          })}
+        <div className="divide-y divide-slate-200 dark:divide-slate-800 border-t border-b border-slate-200 dark:border-slate-800">
+          {faqs.map((item) => (
+            <div key={item.q} className="py-6 space-y-2">
+              <h2 className="text-base font-display font-bold text-slate-900 dark:text-white">
+                {item.q}
+              </h2>
+              <p className="text-sm text-slate-600 dark:text-slate-400 leading-relaxed">{item.a}</p>
+            </div>
+          ))}
         </div>
       </div>
     </PublicLayout>
   );
 };
 
-export const ContactPage: React.FC = () => {
-  const { apiFetch, publicConfig } = useAuth();
-  const [form, setForm] = useState({ fullName: '', email: '', company: '', topic: 'General Support', message: '' });
-  const [submitting, setSubmitting] = useState(false);
-  const [error, setError] = useState('');
-  const [sentId, setSentId] = useState<string | null>(null);
+const contactSchema = z.object({
+  fullName: z.string().trim().min(2, 'Enter your full name').max(100),
+  email: z.string().trim().email('Enter a valid email address').max(150),
+  company: z.string().trim().max(120).optional(),
+  topic: z.string().trim().min(2).max(80),
+  message: z.string().trim().min(10, 'Message must be at least 10 characters').max(2000),
+});
 
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setSubmitting(true);
-    setError('');
+type ContactFormValues = z.infer<typeof contactSchema>;
+
+export const ContactPage: React.FC = () => {
+  const { user, settings } = useAuth();
+  const [submitted, setSubmitted] = useState(false);
+  const [submitError, setSubmitError] = useState('');
+
+  const {
+    register,
+    handleSubmit,
+    reset,
+    formState: { errors, isSubmitting },
+  } = useForm<ContactFormValues>({
+    resolver: zodResolver(contactSchema),
+    defaultValues: {
+      fullName: user?.fullName || '',
+      email: user?.email || '',
+      company: '',
+      topic: 'Technical Support',
+      message: '',
+    },
+  });
+
+  const onSubmit = async (values: ContactFormValues) => {
+    setSubmitError('');
     try {
-      const res = await apiFetch<{ id: string }>('/api/public/contact', {
-        method: 'POST',
-        body: JSON.stringify(form),
+      await submitInquiry({
+        userId: user?.uid ?? null,
+        fullName: values.fullName,
+        email: values.email,
+        company: values.company || '',
+        topic: values.topic,
+        message: values.message,
       });
-      setSentId(res.id);
-      setForm({ fullName: '', email: '', company: '', topic: 'General Support', message: '' });
+      setSubmitted(true);
+      reset({ fullName: '', email: '', company: '', topic: 'Technical Support', message: '' });
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to send inquiry.');
-    } finally {
-      setSubmitting(false);
+      setSubmitError(err instanceof Error ? err.message : 'Unable to send message right now.');
     }
   };
 
   return (
     <PublicLayout>
-      <div className="max-w-3xl mx-auto px-4 sm:px-6 lg:px-8 py-16 space-y-8">
-        <div>
-          <h1 className="text-3xl font-display font-bold tracking-tight text-slate-900 dark:text-white">
+      <div className="max-w-3xl mx-auto px-4 sm:px-6 lg:px-8 py-16 space-y-10">
+        <div className="space-y-3">
+          <p className="text-xs font-semibold tracking-[0.14em] uppercase text-emerald-700 dark:text-emerald-400">
             Contact HackifyPro
+          </p>
+          <h1 className="text-4xl font-display font-extrabold tracking-tight text-slate-900 dark:text-white">
+            Get in touch
           </h1>
-          <p className="mt-2 text-sm text-slate-600 dark:text-slate-400">
-            Reach the APQORA engineering and sales team ({publicConfig?.settings.supportEmail || 'support@hackifypro.com'}).
+          <p className="text-sm text-slate-600 dark:text-slate-400 leading-relaxed">
+            Reach out for build worker integration, Android signing questions, or platform support. Direct inquiries go straight to the APQORA Admin Console ({settings.supportEmail}).
           </p>
         </div>
 
-        {sentId ? (
-          <div className="rounded-xl border border-emerald-200 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/30 p-6 space-y-2">
-            <h2 className="font-display font-bold text-emerald-900 dark:text-emerald-200">Inquiry received</h2>
-            <p className="text-sm text-emerald-800 dark:text-emerald-300">
-              Your message was saved (reference <span className="font-mono">{sentId}</span>) and is visible to administrators in the APQORA Admin Console.
-            </p>
-            <button
-              type="button"
-              onClick={() => setSentId(null)}
-              className="mt-2 text-xs font-semibold text-emerald-700 dark:text-emerald-400 underline cursor-pointer"
-            >
-              Send another inquiry
-            </button>
+        {submitted ? (
+          <div className="rounded-xl border border-emerald-200 dark:border-emerald-900 bg-emerald-50 dark:bg-emerald-950/30 p-6 flex items-start gap-3">
+            <CheckCircle2 className="w-5 h-5 text-emerald-700 dark:text-emerald-400 shrink-0 mt-0.5" />
+            <div className="space-y-2">
+              <h2 className="text-sm font-semibold text-emerald-900 dark:text-emerald-200">
+                Inquiry received
+              </h2>
+              <p className="text-sm text-emerald-800 dark:text-emerald-300">
+                Your message has been saved and our HackifyPro team will review it inside the APQORA Support Console.
+              </p>
+              <button
+                type="button"
+                onClick={() => setSubmitted(false)}
+                className="text-xs font-semibold text-emerald-800 dark:text-emerald-300 underline cursor-pointer"
+              >
+                Send another message
+              </button>
+            </div>
           </div>
         ) : (
-          <form onSubmit={handleSubmit} className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0F172A] p-6 sm:p-8 space-y-5">
-            {error && <div className="text-sm text-red-700 dark:text-red-400 bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900 rounded-lg px-4 py-3">{error}</div>}
+          <form
+            onSubmit={handleSubmit(onSubmit)}
+            className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0F172A] p-6 sm:p-8 space-y-5"
+          >
+            {submitError && (
+              <div className="rounded-lg border border-red-200 dark:border-red-900 bg-red-50 dark:bg-red-950/30 px-4 py-3 text-sm text-red-800 dark:text-red-300">
+                {submitError}
+              </div>
+            )}
+
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <div>
-                <label htmlFor="c-name" className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">Full name</label>
-                <input id="c-name" required value={form.fullName} onChange={(e) => setForm({ ...form, fullName: e.target.value })} className="w-full h-10 px-3 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm" />
+                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                  Full Name
+                </label>
+                <input
+                  {...register('fullName')}
+                  className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#0B1117] px-3.5 py-2.5 text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-emerald-600"
+                  placeholder="Alex Rivera"
+                />
+                {errors.fullName && (
+                  <p className="text-xs text-red-600 dark:text-red-400 mt-1">{errors.fullName.message}</p>
+                )}
               </div>
               <div>
-                <label htmlFor="c-email" className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">Email address</label>
-                <input id="c-email" type="email" required value={form.email} onChange={(e) => setForm({ ...form, email: e.target.value })} className="w-full h-10 px-3 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm" />
+                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                  Email Address
+                </label>
+                <input
+                  {...register('email')}
+                  type="email"
+                  className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#0B1117] px-3.5 py-2.5 text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-emerald-600"
+                  placeholder="you@domain.com"
+                />
+                {errors.email && (
+                  <p className="text-xs text-red-600 dark:text-red-400 mt-1">{errors.email.message}</p>
+                )}
               </div>
             </div>
+
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <div>
-                <label htmlFor="c-company" className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">Company (optional)</label>
-                <input id="c-company" value={form.company} onChange={(e) => setForm({ ...form, company: e.target.value })} className="w-full h-10 px-3 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm" />
+                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                  Company / Organization (optional)
+                </label>
+                <input
+                  {...register('company')}
+                  className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#0B1117] px-3.5 py-2.5 text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-emerald-600"
+                  placeholder="HackifyPro"
+                />
               </div>
               <div>
-                <label htmlFor="c-topic" className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">Topic</label>
-                <select id="c-topic" value={form.topic} onChange={(e) => setForm({ ...form, topic: e.target.value })} className="w-full h-10 px-3 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm">
-                  <option>General Support</option>
-                  <option>Enterprise / Dedicated Worker</option>
-                  <option>Billing &amp; Plan Upgrade</option>
-                  <option>Security Report</option>
+                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                  Topic
+                </label>
+                <select
+                  {...register('topic')}
+                  className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#0B1117] px-3.5 py-2.5 text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-emerald-600"
+                >
+                  <option value="Technical Support">Technical Support</option>
+                  <option value="Build Worker Setup">Build Worker Setup</option>
+                  <option value="Security Report">Security Report</option>
+                  <option value="Account Issue">Account Issue</option>
+                  <option value="General Inquiry">General Inquiry</option>
                 </select>
               </div>
             </div>
+
             <div>
-              <label htmlFor="c-msg" className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">Message</label>
-              <textarea id="c-msg" required rows={5} minLength={10} value={form.message} onChange={(e) => setForm({ ...form, message: e.target.value })} className="w-full p-3 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm" />
+              <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                Message
+              </label>
+              <textarea
+                {...register('message')}
+                rows={5}
+                className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#0B1117] px-3.5 py-2.5 text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-emerald-600"
+                placeholder="Describe your question or issue clearly..."
+              />
+              {errors.message && (
+                <p className="text-xs text-red-600 dark:text-red-400 mt-1">{errors.message.message}</p>
+              )}
             </div>
-            <button type="submit" disabled={submitting} className="px-6 py-2.5 rounded-lg bg-emerald-700 hover:bg-emerald-800 disabled:opacity-60 text-white text-sm font-semibold cursor-pointer">
-              {submitting ? 'Sending…' : 'Submit Inquiry'}
+
+            <button
+              type="submit"
+              disabled={isSubmitting}
+              className="inline-flex items-center gap-2 px-6 py-2.5 rounded-lg bg-emerald-700 hover:bg-emerald-800 disabled:opacity-60 text-white text-sm font-semibold cursor-pointer"
+            >
+              {isSubmitting && <Loader2 className="w-4 h-4 animate-spin" />}
+              <span>Send Inquiry</span>
             </button>
           </form>
         )}
@@ -411,85 +457,196 @@ export const ContactPage: React.FC = () => {
   );
 };
 
-export const BrandIdentityPage: React.FC = () => (
-  <PublicLayout>
-    <div className="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 py-16 space-y-12">
-      <div className="max-w-2xl">
-        <p className="text-sm font-medium text-emerald-700 dark:text-emerald-400 mb-2">Brand Identity System · HackifyPro</p>
-        <h1 className="text-3xl sm:text-4xl font-display font-bold tracking-tight text-slate-900 dark:text-white">
-          APQORA Logo Identity
-        </h1>
-        <p className="mt-3 text-slate-600 dark:text-slate-400">
-          Flat geometric monogram inspired by the letter A and web-to-mobile transformation. Palette pairs deep charcoal (#0F172A), rich emerald (#059669), and a restrained cyan accent (#06B6D4).
-        </p>
-      </div>
+export const BrandIdentityPage: React.FC = () => {
+  const variants: {
+    id: ApqoraLogoVariant;
+    title: string;
+    description: string;
+    bgClass: string;
+    size: 'md' | 'lg' | 'xl';
+  }[] = [
+    {
+      id: 'horizontal',
+      title: 'Primary Horizontal',
+      description: 'Light surface default lockup with emerald blade, charcoal wing, and cyan signal accent.',
+      bgClass: 'bg-white border-slate-200',
+      size: 'lg',
+    },
+    {
+      id: 'dark-bg',
+      title: 'Dark-Background Lockup',
+      description: 'Optimized contrast for deep charcoal headers, splash screens, and dark themes.',
+      bgClass: 'bg-[#0F172A] border-slate-800',
+      size: 'lg',
+    },
+    {
+      id: 'symbol',
+      title: 'Standalone Symbol',
+      description: 'Geometric "A" monogram representing web-to-Android transformation via negative space.',
+      bgClass: 'bg-slate-50 dark:bg-slate-900 border-slate-200 dark:border-slate-800',
+      size: 'xl',
+    },
+    {
+      id: 'icon',
+      title: 'Square Application Icon',
+      description: 'Rounded Android launcher icon geometry centered on deep charcoal.',
+      bgClass: 'bg-slate-100 dark:bg-slate-900 border-slate-200 dark:border-slate-800',
+      size: 'xl',
+    },
+    {
+      id: 'mono-dark',
+      title: 'Monochrome Dark',
+      description: 'Single-ink charcoal mark for print documents, invoices, and high-contrast stickers.',
+      bgClass: 'bg-white border-slate-200',
+      size: 'lg',
+    },
+    {
+      id: 'mono-light',
+      title: 'Monochrome Light',
+      description: 'Single-ink white mark for photography overlays, dark badges, and watermarks.',
+      bgClass: 'bg-[#0B1117] border-slate-800',
+      size: 'lg',
+    },
+  ];
 
-      <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
-        <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0F172A] p-8 flex flex-col justify-between min-h-[190px]">
-          <div className="text-xs text-slate-500 dark:text-slate-400">01. Primary Horizontal Logo</div>
-          <div className="py-4">
-            <ApqoraLogo variant="horizontal" size="lg" showTagline />
-          </div>
-        </div>
-        <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0F172A] p-8 flex flex-col justify-between min-h-[190px]">
-          <div className="text-xs text-slate-500 dark:text-slate-400">02. Standalone Brand Symbol</div>
-          <div className="py-4 flex justify-center">
-            <ApqoraLogo variant="symbol" size="xl" />
-          </div>
-        </div>
-        <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0F172A] p-8 flex flex-col justify-between min-h-[190px]">
-          <div className="text-xs text-slate-500 dark:text-slate-400">03. Square App Icon</div>
-          <div className="py-4 flex justify-center">
-            <ApqoraLogo variant="icon" size="xl" />
-          </div>
-        </div>
-        <div className="rounded-xl border border-slate-800 bg-[#0F172A] p-8 flex flex-col justify-between min-h-[170px]">
-          <div className="text-xs text-slate-400">04. Dark Background Version</div>
-          <div className="py-4">
-            <ApqoraLogo variant="mono-light" size="lg" />
-          </div>
-        </div>
-        <div className="rounded-xl border border-slate-200 bg-white p-8 flex flex-col justify-between min-h-[170px]">
-          <div className="text-xs text-slate-500">05. Light Background Version</div>
-          <div className="py-4">
-            <ApqoraLogo variant="mono-dark" size="lg" />
-          </div>
-        </div>
-        <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-100 dark:bg-slate-900 p-8 flex flex-col justify-between min-h-[170px]">
-          <div className="text-xs text-slate-500 dark:text-slate-400">06. Color Palette Tokens</div>
-          <div className="grid grid-cols-3 gap-2 pt-3">
-            <div><div className="h-9 rounded bg-[#0F172A]" /><div className="mt-1 font-mono text-[10px]">#0F172A</div></div>
-            <div><div className="h-9 rounded bg-[#059669]" /><div className="mt-1 font-mono text-[10px]">#059669</div></div>
-            <div><div className="h-9 rounded bg-[#06B6D4]" /><div className="mt-1 font-mono text-[10px]">#06B6D4</div></div>
-          </div>
-        </div>
-      </div>
+  const downloadSvg = (variant: ApqoraLogoVariant) => {
+    const svg = getApqoraSvgMarkup(variant);
+    const blob = new Blob([svg], { type: 'image/svg+xml;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `apqora-logo-${variant}.svg`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
 
-      <div className="space-y-3">
-        <h2 className="text-lg font-display font-bold text-slate-900 dark:text-white">Brand Identity Reference Sheet</h2>
-        <div className="rounded-xl overflow-hidden border border-slate-200 dark:border-slate-800 bg-white">
-          <img
-            src="/assets/aistudio/WhatsApp_Image_2026-12-30_at_2.03.17_PM_7b5ac48c.jpeg"
-            alt="APQORA Brand Identity System reference sheet"
-            referrerPolicy="no-referrer"
-            className="w-full h-auto object-contain"
-          />
+  const palette = [
+    { name: 'Deep Charcoal', hex: '#0F172A', role: 'Primary anchor & typography' },
+    { name: 'Emerald Green', hex: '#059669', role: 'Primary brand action & apex blade' },
+    { name: 'Signal Emerald', hex: '#10B981', role: 'Stepped bridge transformation accent' },
+    { name: 'Subtle Cyan', hex: '#06B6D4', role: 'Inner negative-space digital accent' },
+  ];
+
+  return (
+    <PublicLayout>
+      <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-16 space-y-16">
+        <div className="max-w-3xl space-y-3">
+          <p className="text-xs font-semibold tracking-[0.14em] uppercase text-emerald-700 dark:text-emerald-400">
+            Brand Identity · HackifyPro
+          </p>
+          <h1 className="text-4xl font-display font-extrabold tracking-tight text-slate-900 dark:text-white">
+            APQORA Visual System
+          </h1>
+          <p className="text-base text-slate-600 dark:text-slate-400 leading-relaxed">
+            Built around a sharp geometric &ldquo;A&rdquo; monogram with negative space conveying website-to-Android transformation. Tagline: <strong>Turn Any Website Into an Android App.</strong>
+          </p>
         </div>
+
+        {/* 6 Live SVG Variants */}
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+          {variants.map((v) => (
+            <div
+              key={v.id}
+              className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0F172A] overflow-hidden flex flex-col"
+            >
+              <div className={`h-48 flex items-center justify-center border-b ${v.bgClass} p-6`}>
+                <ApqoraLogo variant={v.id} size={v.size} showTagline={v.id === 'horizontal' || v.id === 'dark-bg'} />
+              </div>
+              <div className="p-5 flex items-center justify-between gap-4">
+                <div>
+                  <h2 className="text-sm font-display font-bold text-slate-900 dark:text-white">
+                    {v.title}
+                  </h2>
+                  <p className="text-xs text-slate-600 dark:text-slate-400 mt-0.5">{v.description}</p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => downloadSvg(v.id)}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  <span>SVG</span>
+                </button>
+              </div>
+            </div>
+          ))}
+        </div>
+
+        {/* Color Palette */}
+        <section className="space-y-4">
+          <h2 className="text-xl font-display font-bold text-slate-900 dark:text-white">
+            Color Palette
+          </h2>
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+            {palette.map((c) => (
+              <div
+                key={c.hex}
+                className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0F172A] overflow-hidden"
+              >
+                <div className="h-20" style={{ backgroundColor: c.hex }} />
+                <div className="p-4 space-y-1">
+                  <div className="text-sm font-semibold text-slate-900 dark:text-white">{c.name}</div>
+                  <div className="font-mono text-xs text-emerald-700 dark:text-emerald-400">{c.hex}</div>
+                  <div className="text-xs text-slate-500 dark:text-slate-400">{c.role}</div>
+                </div>
+              </div>
+            ))}
+          </div>
+        </section>
+
+        {/* Reference Concept Sheet */}
+        <section className="space-y-4">
+          <div className="flex items-center justify-between gap-4">
+            <h2 className="text-xl font-display font-bold text-slate-900 dark:text-white">
+              Original Brand Reference Sheet
+            </h2>
+            <a
+              href="/assets/aistudio/WhatsApp_Image_2026-12-30_at_2.03.17_PM_7b5ac48c.jpeg"
+              target="_blank"
+              rel="noreferrer"
+              className="inline-flex items-center gap-1.5 text-xs font-semibold text-emerald-700 dark:text-emerald-400 hover:underline"
+            >
+              <span>Open full size</span>
+              <ExternalLink className="w-3.5 h-3.5" />
+            </a>
+          </div>
+          <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0F172A] p-4">
+            <img
+              src="/assets/aistudio/WhatsApp_Image_2026-12-30_at_2.03.17_PM_7b5ac48c.jpeg"
+              alt="APQORA Brand Identity Reference Sheet"
+              className="w-full rounded-lg object-cover max-h-[540px]"
+            />
+          </div>
+        </section>
       </div>
-    </div>
-  </PublicLayout>
-);
+    </PublicLayout>
+  );
+};
 
 export const PrivacyPage: React.FC = () => (
   <PublicLayout>
     <div className="max-w-3xl mx-auto px-4 sm:px-6 lg:px-8 py-16 space-y-6">
-      <h1 className="text-3xl font-display font-bold text-slate-900 dark:text-white">Privacy Policy</h1>
-      <p className="text-sm text-slate-600 dark:text-slate-400 leading-relaxed">
-        APQORA is a product of HackifyPro. We collect only the account details, website URLs, and Android application settings necessary to generate your requested project archives, enforce subscription limits, and maintain permanent download endpoints.
-      </p>
-      <p className="text-sm text-slate-600 dark:text-slate-400 leading-relaxed">
-        Passwords are hashed with per-user random salts using scrypt. Session bearer tokens remain in browser memory and are not stored in third-party ad trackers. Users may request account deletion from Account Settings at any time.
-      </p>
+      <div className="flex items-center gap-2 text-emerald-700 dark:text-emerald-400 text-xs font-semibold uppercase tracking-wider">
+        <ShieldCheck className="w-4 h-4" />
+        <span>Legal · HackifyPro</span>
+      </div>
+      <h1 className="text-3xl font-display font-extrabold tracking-tight text-slate-900 dark:text-white">
+        Privacy Policy
+      </h1>
+      <div className="space-y-4 text-sm text-slate-600 dark:text-slate-400 leading-relaxed">
+        <p>
+          APQORA is a product of HackifyPro. We collect only the information necessary to authenticate your account, store your Android application configurations, track build artifacts, and provide support.
+        </p>
+        <p>
+          Authentication is handled securely through Firebase Authentication (Google Sign-In and Email/Password). Application records, build history, download counts, and support inquiries are stored in Firebase Firestore with owner-scoped access controls.
+        </p>
+        <p>
+          When you request website analysis, our server fetches metadata from the URL you provide while blocking private and internal network addresses. We do not sell your personal information or website configuration data.
+        </p>
+        <p>
+          You may update your profile or submit an account deletion request at any time inside Account Settings.
+        </p>
+      </div>
     </div>
   </PublicLayout>
 );
@@ -497,13 +654,27 @@ export const PrivacyPage: React.FC = () => (
 export const TermsPage: React.FC = () => (
   <PublicLayout>
     <div className="max-w-3xl mx-auto px-4 sm:px-6 lg:px-8 py-16 space-y-6">
-      <h1 className="text-3xl font-display font-bold text-slate-900 dark:text-white">Terms &amp; Conditions</h1>
-      <p className="text-sm text-slate-600 dark:text-slate-400 leading-relaxed">
-        By using APQORA (a product of HackifyPro), you confirm that you own or have explicit authorization to package any website URL submitted to the platform. Applications attempting phishing, unauthorized scraping, or malicious payloads may be disabled by administrators.
-      </p>
-      <p className="text-sm text-slate-600 dark:text-slate-400 leading-relaxed">
-        Generated Android apps preserve the original website as served by your host. You remain responsible for Play Store compliance, privacy disclosures, and safeguarding your Android release signing keystore.
-      </p>
+      <div className="flex items-center gap-2 text-emerald-700 dark:text-emerald-400 text-xs font-semibold uppercase tracking-wider">
+        <ShieldCheck className="w-4 h-4" />
+        <span>Legal · HackifyPro</span>
+      </div>
+      <h1 className="text-3xl font-display font-extrabold tracking-tight text-slate-900 dark:text-white">
+        Terms &amp; Conditions
+      </h1>
+      <div className="space-y-4 text-sm text-slate-600 dark:text-slate-400 leading-relaxed">
+        <p>
+          APQORA is operated by HackifyPro. By using APQORA, you confirm that you own or have explicit authorization to package every website URL you submit.
+        </p>
+        <p>
+          You must not use APQORA to wrap phishing sites, malware hosts, illegal content, or third-party brands without consent. Administrators may suspend accounts or disable applications that violate these rules.
+        </p>
+        <p>
+          APQORA operates without subscription plans. Operational usage limits may be adjusted by administrators to protect platform stability.
+        </p>
+        <p>
+          Signed APK compilation requires a configured Android SDK build worker. APQORA never fabricates APK binaries or mislabels source archives as installable APKs.
+        </p>
+      </div>
     </div>
   </PublicLayout>
 );

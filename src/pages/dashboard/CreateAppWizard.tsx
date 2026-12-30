@@ -1,43 +1,89 @@
 import React, { useState } from 'react';
-import { useNavigate, useSearchParams } from 'react-router-dom';
-import { Check, ChevronLeft, ChevronRight, Globe, Lock, Upload } from 'lucide-react';
+import { useNavigate } from 'react-router-dom';
+import { useQueryClient } from '@tanstack/react-query';
+import {
+  ArrowLeft,
+  ArrowRight,
+  CheckCircle2,
+  Globe,
+  Loader2,
+  ShieldCheck,
+  Upload,
+  AlertTriangle,
+  Wrench,
+} from 'lucide-react';
 import { DashboardLayout } from '../../components/DashboardLayout';
 import { useAuth } from '../../components/AuthContext';
-import { PERMISSION_CATALOG, type AppConfig, type PermissionKey, type WebsiteAnalysis } from '../../lib/types';
 import {
-  canUsePermission,
+  PERMISSION_CATALOG,
+  type AppConfig,
+  type BuildRecord,
+  type PermissionKey,
+  type WebsiteAnalysis,
+} from '../../lib/types';
+import {
   derivePackageNameFromUrl,
+  isValidHexColor,
   isValidPackageName,
   isValidSemver,
-  isValidVersionCode,
   isValidWebsiteUrl,
 } from '../../lib/validation';
+import {
+  createApplication,
+  createNotification,
+  saveBuildRecord,
+} from '../../lib/firestoreData';
 
 const STEPS = [
   'Website URL',
-  'App Details',
+  'Identity',
+  'Icon & Splash',
   'Permissions',
-  'Advanced',
+  'WebView',
   'Review & Build',
 ];
 
+async function resizeImageFileToPngDataUrl(file: File, size = 192): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error('Could not read icon file.'));
+    reader.onload = () => {
+      const img = new Image();
+      img.onerror = () => reject(new Error('Uploaded file is not a valid image.'));
+      img.onload = () => {
+        const canvas = document.createElement('canvas');
+        canvas.width = size;
+        canvas.height = size;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) return reject(new Error('Canvas unavailable.'));
+        ctx.clearRect(0, 0, size, size);
+        const scale = Math.min(size / img.width, size / img.height);
+        const w = img.width * scale;
+        const h = img.height * scale;
+        ctx.drawImage(img, (size - w) / 2, (size - h) / 2, w, h);
+        resolve(canvas.toDataURL('image/png'));
+      };
+      img.src = String(reader.result);
+    };
+    reader.readAsDataURL(file);
+  });
+}
+
 export const CreateAppWizard: React.FC = () => {
-  const { apiFetch, plan, user, publicConfig, refreshMe } = useAuth();
+  const { user, settings, limits, apiFetch, refreshProfile } = useAuth();
   const navigate = useNavigate();
-  const [searchParams] = useSearchParams();
-  const initialUrl = searchParams.get('url') || '';
+  const queryClient = useQueryClient();
 
   const [step, setStep] = useState(0);
   const [analyzing, setAnalyzing] = useState(false);
   const [analysis, setAnalysis] = useState<WebsiteAnalysis | null>(null);
-  const [error, setError] = useState('');
+  const [errorMsg, setErrorMsg] = useState('');
   const [building, setBuilding] = useState(false);
-  const [newOrigin, setNewOrigin] = useState('');
 
   const [config, setConfig] = useState<AppConfig>({
-    websiteUrl: initialUrl,
+    websiteUrl: '',
     appName: '',
-    packageName: initialUrl ? derivePackageNameFromUrl(initialUrl) : 'com.example.webapp',
+    packageName: '',
     versionName: '1.0.0',
     versionCode: 1,
     orientation: 'portrait',
@@ -47,7 +93,7 @@ export const CreateAppWizard: React.FC = () => {
     themeMode: 'system',
     splashBgColor: '#0F172A',
     splashDurationMs: 1200,
-    splashTagline: '',
+    splashTagline: 'Turn Any Website Into an Android App.',
     iconDataUrl: null,
     permissions: ['internet', 'network_state'],
     externalLinkHandling: 'system_browser',
@@ -58,142 +104,233 @@ export const CreateAppWizard: React.FC = () => {
     pullToRefreshEnabled: true,
     deepLinkScheme: '',
     deepLinkHost: '',
-    offlineMessage: 'You appear to be offline. Check your connection and tap retry to reload.',
+    offlineMessage: 'You appear to be offline. Check your connection and try again.',
     loadingIndicator: 'progress_bar',
     pushNotificationsEnabled: false,
     allowedOrigins: [],
   });
 
-  const requireHttps = publicConfig?.settings.requireHttpsUrls ?? true;
+  const update = <K extends keyof AppConfig>(key: K, value: AppConfig[K]) => {
+    setConfig((prev) => ({ ...prev, [key]: value }));
+  };
 
   const handleAnalyze = async () => {
-    setError('');
-    const check = isValidWebsiteUrl(config.websiteUrl, requireHttps);
+    setErrorMsg('');
+    const check = isValidWebsiteUrl(config.websiteUrl, settings.requireHttpsUrls);
     if (!check.valid || !check.normalized) {
-      setError(check.error || 'Enter a valid website URL.');
+      setErrorMsg(check.error || 'Enter a valid URL.');
       return;
     }
     setAnalyzing(true);
     try {
       const res = await apiFetch<{ analysis: WebsiteAnalysis }>('/api/analyze', {
         method: 'POST',
-        body: JSON.stringify({ url: check.normalized }),
+        body: JSON.stringify({
+          url: check.normalized,
+          requireHttps: settings.requireHttpsUrls,
+        }),
       });
       setAnalysis(res.analysis);
-      const origin = new URL(res.analysis.finalUrl).origin;
+      const finalUrl = res.analysis.finalUrl || check.normalized;
+      let host = '';
+      let origin = '';
+      try {
+        const u = new URL(finalUrl);
+        host = u.hostname;
+        origin = u.origin;
+      } catch {
+        // ignore
+      }
       setConfig((prev) => ({
         ...prev,
-        websiteUrl: res.analysis.finalUrl,
-        appName: prev.appName || res.analysis.title.slice(0, 40) || 'My Web App',
-        packageName:
-          prev.packageName === 'com.example.webapp'
-            ? derivePackageNameFromUrl(res.analysis.finalUrl)
-            : prev.packageName,
-        allowedOrigins: Array.from(new Set([origin, ...prev.allowedOrigins])),
+        websiteUrl: finalUrl,
+        appName:
+          prev.appName ||
+          (res.analysis.title || host.replace(/^www\./, '') || 'My Android App')
+            .slice(0, 50)
+            .trim(),
+        packageName: prev.packageName || derivePackageNameFromUrl(finalUrl),
+        statusBarColor:
+          res.analysis.themeColor && isValidHexColor(res.analysis.themeColor)
+            ? res.analysis.themeColor
+            : prev.statusBarColor,
+        deepLinkHost: prev.deepLinkHost || host,
+        allowedOrigins: origin ? [origin] : prev.allowedOrigins,
       }));
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Website analysis failed.');
+      setErrorMsg(err instanceof Error ? err.message : 'Website analysis failed.');
     } finally {
       setAnalyzing(false);
     }
   };
 
-  const handleIconUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleIconUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
-    if (file.type !== 'image/png') {
-      setError('Upload a square PNG image for your Android app icon.');
+    setErrorMsg('');
+    const maxBytes = (settings.maxUploadSizeMb || 2) * 1024 * 1024;
+    if (file.size > maxBytes) {
+      setErrorMsg(`Icon image must be smaller than ${settings.maxUploadSizeMb} MB.`);
       return;
     }
-    if (file.size > 1_500_000) {
-      setError('Icon file must be smaller than 1.5 MB.');
-      return;
+    try {
+      const dataUrl = await resizeImageFileToPngDataUrl(file, 192);
+      update('iconDataUrl', dataUrl);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Failed to process icon image.');
     }
-    const reader = new FileReader();
-    reader.onload = () => {
-      if (typeof reader.result === 'string') {
-        setConfig((prev) => ({ ...prev, iconDataUrl: reader.result as string }));
-        setError('');
-      }
-    };
-    reader.readAsDataURL(file);
   };
 
   const togglePermission = (id: PermissionKey) => {
-    if (id === 'internet') return; // Required for WebView apps
+    if (id === 'internet') return; // always required
     setConfig((prev) => {
       const exists = prev.permissions.includes(id);
-      const next = exists ? prev.permissions.filter((p) => p !== id) : [...prev.permissions, id];
+      const next = exists
+        ? prev.permissions.filter((p) => p !== id)
+        : [...prev.permissions, id];
       return {
         ...prev,
         permissions: next,
-        pushNotificationsEnabled: id === 'notifications' ? !exists : prev.pushNotificationsEnabled,
+        pushNotificationsEnabled:
+          id === 'notifications' ? !exists : prev.pushNotificationsEnabled,
       };
     });
   };
 
-  const validateCurrentStep = (): string | null => {
+  const canProceed = (): boolean => {
     if (step === 0) {
-      const check = isValidWebsiteUrl(config.websiteUrl, requireHttps);
-      if (!check.valid) return check.error || 'Enter a valid website URL.';
+      return isValidWebsiteUrl(config.websiteUrl, settings.requireHttpsUrls).valid;
     }
     if (step === 1) {
-      if (config.appName.trim().length < 2) return 'Application name must be at least 2 characters.';
-      if (!isValidPackageName(config.packageName)) {
-        return 'Package name must follow reverse-domain format, e.g., com.company.app';
-      }
-      if (!isValidSemver(config.versionName)) {
-        return 'Use semantic version format such as 1.0.0';
-      }
-      if (!isValidVersionCode(config.versionCode)) {
-        return 'Version code must be an integer >= 1.';
-      }
+      return (
+        config.appName.trim().length >= 2 &&
+        isValidPackageName(config.packageName) &&
+        isValidSemver(config.versionName) &&
+        config.versionCode >= 1
+      );
     }
-    return null;
+    if (step === 2) {
+      return isValidHexColor(config.splashBgColor) && isValidHexColor(config.statusBarColor);
+    }
+    return true;
   };
 
-  const nextStep = () => {
-    const err = validateCurrentStep();
-    if (err) {
-      setError(err);
+  const handleNext = () => {
+    setErrorMsg('');
+    if (!canProceed()) {
+      if (step === 0) {
+        setErrorMsg(
+          isValidWebsiteUrl(config.websiteUrl, settings.requireHttpsUrls).error ||
+            'Enter a valid website URL.'
+        );
+      } else if (step === 1) {
+        setErrorMsg(
+          'Check your app name (min 2 chars), package ID (e.g., com.company.app), and version (e.g., 1.0.0).'
+        );
+      } else if (step === 2) {
+        setErrorMsg('Colors must be valid 6-digit hex codes (e.g., #0F172A).');
+      }
       return;
     }
-    setError('');
     setStep((s) => Math.min(STEPS.length - 1, s + 1));
   };
 
-  const prevStep = () => {
-    setError('');
-    setStep((s) => Math.max(0, s - 1));
-  };
+  const handleBuild = async () => {
+    if (!user) return;
+    setErrorMsg('');
+    if (!limits.canCreateApp) {
+      setErrorMsg(
+        `You have reached your current application limit (${limits.maxApps}). Contact an administrator if you need a higher limit.`
+      );
+      return;
+    }
+    if (!limits.canTriggerBuild) {
+      setErrorMsg(
+        `You have reached your monthly build limit (${limits.maxBuilds}). Contact an administrator if you need more builds.`
+      );
+      return;
+    }
 
-  const handleCreateAndBuild = async () => {
-    setError('');
     setBuilding(true);
     try {
-      const created = await apiFetch<{ app: { id: string } }>('/api/apps', {
-        method: 'POST',
-        body: JSON.stringify({ config, latestAnalysis: analysis }),
+      const normalizedCheck = isValidWebsiteUrl(config.websiteUrl, settings.requireHttpsUrls);
+      if (!normalizedCheck.valid || !normalizedCheck.normalized) {
+        throw new Error(normalizedCheck.error || 'Invalid website URL.');
+      }
+      const origin = new URL(normalizedCheck.normalized).origin;
+      const finalConfig: AppConfig = {
+        ...config,
+        websiteUrl: normalizedCheck.normalized,
+        appName: config.appName.trim(),
+        packageName: config.packageName.trim(),
+        versionName: config.versionName.trim(),
+        allowedOrigins: config.allowedOrigins.length > 0 ? config.allowedOrigins : [origin],
+      };
+
+      const appRecord = await createApplication({
+        user,
+        config: finalConfig,
+        latestAnalysis: analysis,
       });
-      const built = await apiFetch<{ build: { id: string } }>(`/api/apps/${created.app.id}/build`, {
+
+      const { auth } = await import('../../lib/firebase');
+      const idToken = await auth.currentUser?.getIdToken();
+      const response = await fetch('/api/build', {
         method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(idToken ? { Authorization: `Bearer ${idToken}` } : {}),
+        },
+        body: JSON.stringify({
+          appId: appRecord.id,
+          config: finalConfig,
+          requireHttps: settings.requireHttpsUrls,
+        }),
       });
-      await refreshMe();
-      navigate(`/dashboard/builds/${built.build.id}`);
+      const buildRes = (await response.json().catch(() => ({}))) as {
+        build?: BuildRecord;
+        error?: string;
+      };
+      if (!buildRes.build) {
+        throw new Error(buildRes.error || 'APK build request failed.');
+      }
+
+      await saveBuildRecord(buildRes.build);
+      await createNotification({
+        userId: user.uid,
+        title:
+          buildRes.build.status === 'completed'
+            ? `Signed APK ready for ${appRecord.appName}`
+            : `Build failed for ${appRecord.appName}`,
+        message:
+          buildRes.build.status === 'completed'
+            ? 'Your signed APK, public download link, and QR code are ready.'
+            : buildRes.build.errorMessage || 'Android build worker is unavailable.',
+        type: 'build',
+        link: `/dashboard/builds/${buildRes.build.id}`,
+      }).catch(() => {});
+
+      await refreshProfile();
+      await queryClient.invalidateQueries({ queryKey: ['apps', user.uid] });
+      await queryClient.invalidateQueries({ queryKey: ['builds', user.uid] });
+      await queryClient.invalidateQueries({ queryKey: ['notifications', user.uid] });
+
+      navigate(`/dashboard/builds/${buildRes.build.id}`);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to create or build application.');
+      setErrorMsg(err instanceof Error ? err.message : 'Build generation failed.');
     } finally {
       setBuilding(false);
     }
   };
 
-  const currentPlanId = user?.role === 'admin' ? 'enterprise' : plan?.id || 'free';
-
   return (
-    <DashboardLayout title="Create New Android App" breadcrumb="Dashboard / Create App">
-      <div className="space-y-6 max-w-4xl">
-        {/* Stepper */}
-        <nav aria-label="Wizard steps" className="flex flex-wrap gap-2">
+    <DashboardLayout
+      title="Create New Android App"
+      breadcrumb="Create App Wizard"
+    >
+      <div className="space-y-6">
+        {/* Progress Stepper */}
+        <div className="flex flex-wrap items-center gap-2 border-b border-slate-200 dark:border-slate-800 pb-4">
           {STEPS.map((label, idx) => {
             const active = idx === step;
             const done = idx < step;
@@ -202,84 +339,81 @@ export const CreateAppWizard: React.FC = () => {
                 key={label}
                 type="button"
                 onClick={() => idx <= step && setStep(idx)}
-                className={`inline-flex items-center gap-2 px-3 py-2 rounded-lg text-xs font-medium border transition-colors whitespace-nowrap ${
+                className={`inline-flex items-center gap-2 px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
                   active
-                    ? 'border-emerald-600 bg-emerald-50 text-emerald-800 dark:bg-emerald-950/50 dark:text-emerald-300'
+                    ? 'bg-emerald-700 text-white'
                     : done
-                    ? 'border-slate-200 dark:border-slate-700 bg-white dark:bg-[#0F172A] text-slate-700 dark:text-slate-200 cursor-pointer'
-                    : 'border-slate-200 dark:border-slate-800 text-slate-400 dark:text-slate-500 cursor-default'
+                    ? 'bg-emerald-50 text-emerald-800 dark:bg-emerald-950/50 dark:text-emerald-300'
+                    : 'text-slate-500 dark:text-slate-400'
                 }`}
               >
-                <span className="font-mono tabular-nums">
-                  {done ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : `0${idx + 1}`}
-                </span>
+                <span className="font-mono tabular-nums">{idx + 1}</span>
                 <span>{label}</span>
               </button>
             );
           })}
-        </nav>
+        </div>
 
-        {error && (
-          <div role="alert" className="rounded-lg border border-red-200 dark:border-red-900 bg-red-50 dark:bg-red-950/40 px-4 py-3 text-sm text-red-700 dark:text-red-400">
-            {error}
+        {errorMsg && (
+          <div className="rounded-lg border border-red-200 dark:border-red-900 bg-red-50 dark:bg-red-950/30 px-4 py-3 text-sm text-red-800 dark:text-red-300 flex items-center gap-2">
+            <AlertTriangle className="w-4 h-4 shrink-0" />
+            <span>{errorMsg}</span>
           </div>
         )}
 
         <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0F172A] p-6 sm:p-8 space-y-6">
-          {/* Step 1: Website URL */}
+          {/* Step 0: URL Analysis */}
           {step === 0 && (
             <div className="space-y-5">
               <div>
-                <h2 className="text-lg font-display font-bold text-slate-900 dark:text-white">Step 1 — Website URL</h2>
+                <h2 className="text-lg font-display font-bold text-slate-900 dark:text-white">
+                  Enter your website URL
+                </h2>
                 <p className="text-sm text-slate-600 dark:text-slate-400 mt-1">
-                  Enter your live website address. APQORA verifies reachability, redirects, HTTPS, title, favicon, and metadata without modifying your site.
+                  APQORA preserves your live website exactly as it is inside an origin-locked Android WebView.
                 </p>
               </div>
+
               <div className="flex flex-col sm:flex-row gap-3">
                 <input
                   type="url"
-                  aria-label="Website URL"
-                  placeholder="https://example.com"
                   value={config.websiteUrl}
-                  onChange={(e) => setConfig((prev) => ({ ...prev, websiteUrl: e.target.value }))}
-                  className="flex-1 h-11 px-3.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm"
+                  onChange={(e) => update('websiteUrl', e.target.value)}
+                  placeholder="https://example.com"
+                  className="flex-1 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#0B1117] px-4 py-2.5 text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-emerald-600"
                 />
                 <button
                   type="button"
-                  disabled={analyzing}
                   onClick={handleAnalyze}
-                  className="h-11 px-5 rounded-lg bg-slate-900 hover:bg-slate-800 dark:bg-emerald-600 dark:hover:bg-emerald-500 text-white text-sm font-semibold inline-flex items-center justify-center gap-2 whitespace-nowrap cursor-pointer disabled:opacity-60"
+                  disabled={analyzing}
+                  className="inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-lg bg-slate-900 dark:bg-emerald-600 hover:bg-slate-800 dark:hover:bg-emerald-500 text-white text-sm font-semibold disabled:opacity-60 cursor-pointer whitespace-nowrap"
                 >
-                  <Globe className="w-4 h-4" />
-                  <span>{analyzing ? 'Analyzing…' : 'Analyze Website'}</span>
+                  {analyzing ? (
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                  ) : (
+                    <Globe className="w-4 h-4" />
+                  )}
+                  <span>Analyze Website</span>
                 </button>
               </div>
 
               {analysis && (
-                <div className="rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900/60 p-5 space-y-3 text-sm">
-                  <div className="flex items-start justify-between gap-4">
-                    <div>
-                      <div className="font-semibold text-slate-900 dark:text-white">{analysis.title}</div>
-                      <div className="text-xs font-mono text-slate-500 dark:text-slate-400 break-all mt-0.5">
-                        {analysis.finalUrl}
-                      </div>
-                    </div>
-                    <span className="text-xs font-mono tabular-nums text-emerald-700 dark:text-emerald-400 shrink-0">
-                      HTTP {analysis.statusCode} · {analysis.responseTimeMs}ms
-                    </span>
+                <div className="rounded-lg border border-emerald-200 dark:border-emerald-900 bg-emerald-50/60 dark:bg-emerald-950/20 p-4 space-y-3 text-xs">
+                  <div className="flex items-center gap-2 font-semibold text-emerald-900 dark:text-emerald-300">
+                    <CheckCircle2 className="w-4 h-4" />
+                    <span>Website analyzed ({analysis.statusCode} · {analysis.responseTimeMs}ms)</span>
                   </div>
-                  {analysis.description && (
-                    <p className="text-xs text-slate-600 dark:text-slate-400">{analysis.description}</p>
-                  )}
-                  <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-slate-600 dark:text-slate-400">
-                    <span>HTTPS: {analysis.isHttps ? 'Valid' : 'Not HTTPS'}</span>
-                    <span>Redirects: {analysis.redirectChain.length}</span>
-                    <span>Content-Type: {analysis.contentType}</span>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-slate-700 dark:text-slate-300">
+                    <div><span className="font-semibold">Title:</span> {analysis.title || '—'}</div>
+                    <div><span className="font-semibold">HTTPS:</span> {analysis.isHttps ? 'Yes (Valid)' : 'No'}</div>
+                    <div className="sm:col-span-2 truncate">
+                      <span className="font-semibold">Final URL:</span> {analysis.finalUrl}
+                    </div>
                   </div>
                   {analysis.warnings.length > 0 && (
-                    <ul className="text-xs text-amber-800 dark:text-amber-300 space-y-1 pt-2 border-t border-slate-200 dark:border-slate-800">
+                    <ul className="list-disc pl-5 text-amber-800 dark:text-amber-300 space-y-1">
                       {analysis.warnings.map((w) => (
-                        <li key={w}>• {w}</li>
+                        <li key={w}>{w}</li>
                       ))}
                     </ul>
                   )}
@@ -288,124 +422,261 @@ export const CreateAppWizard: React.FC = () => {
             </div>
           )}
 
-          {/* Step 2: App Details */}
+          {/* Step 1: Identity */}
           {step === 1 && (
             <div className="space-y-5">
               <div>
-                <h2 className="text-lg font-display font-bold text-slate-900 dark:text-white">Step 2 — Android App Details</h2>
+                <h2 className="text-lg font-display font-bold text-slate-900 dark:text-white">
+                  Application identity
+                </h2>
                 <p className="text-sm text-slate-600 dark:text-slate-400 mt-1">
-                  Configure identity, version metadata, orientation, colors, and icon.
+                  Configure how your app appears on Android launchers and app stores.
                 </p>
               </div>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div>
-                  <label htmlFor="app-name" className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">Application name</label>
-                  <input id="app-name" value={config.appName} onChange={(e) => setConfig({ ...config, appName: e.target.value })} className="w-full h-10 px-3 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm" />
+                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                    Application Name
+                  </label>
+                  <input
+                    value={config.appName}
+                    onChange={(e) => update('appName', e.target.value)}
+                    maxLength={60}
+                    placeholder="My Business App"
+                    className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#0B1117] px-3.5 py-2.5 text-sm"
+                  />
                 </div>
                 <div>
-                  <label htmlFor="pkg-name" className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">Package name</label>
-                  <input id="pkg-name" value={config.packageName} onChange={(e) => setConfig({ ...config, packageName: e.target.value.trim() })} className="w-full h-10 px-3 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm font-mono" />
+                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                    Android Package Name
+                  </label>
+                  <input
+                    value={config.packageName}
+                    onChange={(e) => update('packageName', e.target.value.toLowerCase())}
+                    placeholder="com.company.webapp"
+                    className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#0B1117] px-3.5 py-2.5 text-sm font-mono"
+                  />
                 </div>
                 <div>
-                  <label htmlFor="ver-name" className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">Version name</label>
-                  <input id="ver-name" value={config.versionName} onChange={(e) => setConfig({ ...config, versionName: e.target.value.trim() })} className="w-full h-10 px-3 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm font-mono" />
+                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                    Version Name
+                  </label>
+                  <input
+                    value={config.versionName}
+                    onChange={(e) => update('versionName', e.target.value)}
+                    placeholder="1.0.0"
+                    className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#0B1117] px-3.5 py-2.5 text-sm font-mono"
+                  />
                 </div>
                 <div>
-                  <label htmlFor="ver-code" className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">Version code</label>
-                  <input id="ver-code" type="number" min={1} value={config.versionCode} onChange={(e) => setConfig({ ...config, versionCode: Number(e.target.value) || 1 })} className="w-full h-10 px-3 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm font-mono tabular-nums" />
+                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                    Version Code
+                  </label>
+                  <input
+                    type="number"
+                    min={1}
+                    value={config.versionCode}
+                    onChange={(e) => update('versionCode', Math.max(1, Number(e.target.value) || 1))}
+                    className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#0B1117] px-3.5 py-2.5 text-sm font-mono tabular-nums"
+                  />
                 </div>
                 <div>
-                  <label htmlFor="orientation" className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">Screen orientation</label>
-                  <select id="orientation" value={config.orientation} onChange={(e) => setConfig({ ...config, orientation: e.target.value as AppConfig['orientation'] })} className="w-full h-10 px-3 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm">
+                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                    Screen Orientation
+                  </label>
+                  <select
+                    value={config.orientation}
+                    onChange={(e) => update('orientation', e.target.value as AppConfig['orientation'])}
+                    className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#0B1117] px-3.5 py-2.5 text-sm"
+                  >
                     <option value="portrait">Portrait</option>
                     <option value="landscape">Landscape</option>
                     <option value="sensor">Auto / Sensor</option>
                   </select>
                 </div>
                 <div>
-                  <label htmlFor="theme-pref" className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">Theme preference</label>
-                  <select id="theme-pref" value={config.themeMode} onChange={(e) => setConfig({ ...config, themeMode: e.target.value as AppConfig['themeMode'] })} className="w-full h-10 px-3 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm">
-                    <option value="system">System default</option>
+                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                    Theme Mode
+                  </label>
+                  <select
+                    value={config.themeMode}
+                    onChange={(e) => update('themeMode', e.target.value as AppConfig['themeMode'])}
+                    className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#0B1117] px-3.5 py-2.5 text-sm"
+                  >
+                    <option value="system">Follow System</option>
                     <option value="light">Light</option>
                     <option value="dark">Dark</option>
                   </select>
-                </div>
-                <div>
-                  <label htmlFor="status-color" className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">Status bar color</label>
-                  <div className="flex gap-2">
-                    <input id="status-color" type="color" value={config.statusBarColor} onChange={(e) => setConfig({ ...config, statusBarColor: e.target.value })} className="h-10 w-12 rounded border border-slate-300 dark:border-slate-700" />
-                    <input value={config.statusBarColor} onChange={(e) => setConfig({ ...config, statusBarColor: e.target.value })} className="flex-1 h-10 px-3 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm font-mono" />
-                  </div>
-                </div>
-                <div>
-                  <label htmlFor="splash-color" className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">Splash background</label>
-                  <div className="flex gap-2">
-                    <input id="splash-color" type="color" value={config.splashBgColor} onChange={(e) => setConfig({ ...config, splashBgColor: e.target.value })} className="h-10 w-12 rounded border border-slate-300 dark:border-slate-700" />
-                    <input value={config.splashBgColor} onChange={(e) => setConfig({ ...config, splashBgColor: e.target.value })} className="flex-1 h-10 px-3 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm font-mono" />
-                  </div>
-                </div>
-              </div>
-
-              <div className="pt-2 border-t border-slate-200 dark:border-slate-800">
-                <div className="text-xs font-medium text-slate-700 dark:text-slate-300 mb-2">
-                  Custom App Icon (PNG, optional — requires Pro plan)
-                </div>
-                <div className="flex items-center gap-4">
-                  {config.iconDataUrl && (
-                    <img src={config.iconDataUrl} alt="Uploaded app icon preview" className="w-12 h-12 rounded-xl border border-slate-200 dark:border-slate-700 object-cover" />
-                  )}
-                  <label className={`inline-flex items-center gap-2 px-4 py-2 rounded-lg border border-slate-300 dark:border-slate-700 text-xs font-medium ${plan?.features.customBranding || user?.role === 'admin' ? 'cursor-pointer hover:bg-slate-50 dark:hover:bg-slate-800' : 'opacity-50 cursor-not-allowed'}`}>
-                    <Upload className="w-3.5 h-3.5" />
-                    <span>Upload PNG Icon</span>
-                    <input type="file" accept="image/png" disabled={!(plan?.features.customBranding || user?.role === 'admin')} onChange={handleIconUpload} className="hidden" />
-                  </label>
-                  {config.iconDataUrl && (
-                    <button type="button" onClick={() => setConfig({ ...config, iconDataUrl: null })} className="text-xs text-red-600 cursor-pointer">
-                      Remove
-                    </button>
-                  )}
                 </div>
               </div>
             </div>
           )}
 
-          {/* Step 3: Permissions */}
+          {/* Step 2: Icon & Splash */}
           {step === 2 && (
-            <div className="space-y-4">
+            <div className="space-y-6">
               <div>
-                <h2 className="text-lg font-display font-bold text-slate-900 dark:text-white">Step 3 — Android Permissions</h2>
+                <h2 className="text-lg font-display font-bold text-slate-900 dark:text-white">
+                  Launcher icon &amp; splash screen
+                </h2>
                 <p className="text-sm text-slate-600 dark:text-slate-400 mt-1">
-                  Only explicitly selected permissions are written to AndroidManifest.xml. Runtime permissions are requested only when your website uses the feature.
+                  Uploaded icons are automatically optimized to crisp 192×192 PNGs for Android packaging.
                 </p>
               </div>
-              <div className="divide-y divide-slate-200 dark:divide-slate-800 border border-slate-200 dark:border-slate-800 rounded-xl">
+
+              <div className="flex flex-col sm:flex-row items-start sm:items-center gap-5">
+                {config.iconDataUrl ? (
+                  <img
+                    src={config.iconDataUrl}
+                    alt="App launcher icon preview"
+                    className="w-20 h-20 rounded-2xl object-cover border border-slate-200 dark:border-slate-700"
+                  />
+                ) : (
+                  <div
+                    className="w-20 h-20 rounded-2xl flex items-center justify-center text-white text-xl font-bold border border-slate-200 dark:border-slate-700"
+                    style={{ backgroundColor: config.splashBgColor }}
+                  >
+                    {(config.appName || 'AQ').slice(0, 2).toUpperCase()}
+                  </div>
+                )}
+                <div className="space-y-2">
+                  <label className="inline-flex items-center gap-2 px-4 py-2 rounded-lg border border-slate-300 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 text-xs font-semibold cursor-pointer">
+                    <Upload className="w-3.5 h-3.5" />
+                    <span>Upload App Icon (PNG / JPG / WebP)</span>
+                    <input
+                      type="file"
+                      accept="image/png,image/jpeg,image/webp"
+                      onChange={handleIconUpload}
+                      className="hidden"
+                    />
+                  </label>
+                  {config.iconDataUrl && (
+                    <button
+                      type="button"
+                      onClick={() => update('iconDataUrl', null)}
+                      className="block text-xs text-red-600 dark:text-red-400 hover:underline cursor-pointer"
+                    >
+                      Remove custom icon
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                    Splash Background
+                  </label>
+                  <div className="flex items-center gap-2">
+                    <input
+                      type="color"
+                      value={isValidHexColor(config.splashBgColor) ? config.splashBgColor : '#0F172A'}
+                      onChange={(e) => update('splashBgColor', e.target.value)}
+                      className="w-10 h-10 rounded border border-slate-300 dark:border-slate-700 cursor-pointer"
+                    />
+                    <input
+                      value={config.splashBgColor}
+                      onChange={(e) => update('splashBgColor', e.target.value)}
+                      className="flex-1 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#0B1117] px-3 py-2 text-xs font-mono"
+                    />
+                  </div>
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                    Status Bar Color
+                  </label>
+                  <div className="flex items-center gap-2">
+                    <input
+                      type="color"
+                      value={isValidHexColor(config.statusBarColor) ? config.statusBarColor : '#0F172A'}
+                      onChange={(e) => update('statusBarColor', e.target.value)}
+                      className="w-10 h-10 rounded border border-slate-300 dark:border-slate-700 cursor-pointer"
+                    />
+                    <input
+                      value={config.statusBarColor}
+                      onChange={(e) => update('statusBarColor', e.target.value)}
+                      className="flex-1 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#0B1117] px-3 py-2 text-xs font-mono"
+                    />
+                  </div>
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                    Splash Duration (ms)
+                  </label>
+                  <input
+                    type="number"
+                    min={0}
+                    max={5000}
+                    step={100}
+                    value={config.splashDurationMs}
+                    onChange={(e) =>
+                      update('splashDurationMs', Math.max(0, Math.min(5000, Number(e.target.value) || 0)))
+                    }
+                    className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#0B1117] px-3.5 py-2.5 text-sm font-mono tabular-nums"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                  Splash Tagline
+                </label>
+                <input
+                  value={config.splashTagline}
+                  onChange={(e) => update('splashTagline', e.target.value)}
+                  maxLength={120}
+                  className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#0B1117] px-3.5 py-2.5 text-sm"
+                />
+              </div>
+            </div>
+          )}
+
+          {/* Step 3: Permissions (All Unlocked) */}
+          {step === 3 && (
+            <div className="space-y-5">
+              <div>
+                <h2 className="text-lg font-display font-bold text-slate-900 dark:text-white">
+                  Android permissions
+                </h2>
+                <p className="text-sm text-slate-600 dark:text-slate-400 mt-1">
+                  All permissions are unlocked — enable only what your website actually uses.
+                </p>
+              </div>
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
                 {PERMISSION_CATALOG.map((perm) => {
-                  const allowed = canUsePermission(currentPlanId, perm.id);
                   const checked = config.permissions.includes(perm.id);
+                  const lockedRequired = perm.id === 'internet';
                   return (
                     <label
                       key={perm.id}
-                      className={`flex items-start gap-3 p-4 ${allowed ? 'cursor-pointer hover:bg-slate-50 dark:hover:bg-slate-800/40' : 'opacity-60 cursor-not-allowed'}`}
+                      className={`rounded-lg border p-4 flex items-start gap-3 transition-colors ${
+                        checked
+                          ? 'border-emerald-600 bg-emerald-50/50 dark:bg-emerald-950/25'
+                          : 'border-slate-200 dark:border-slate-800 hover:bg-slate-50 dark:hover:bg-slate-800/40'
+                      } ${lockedRequired ? 'opacity-80 cursor-default' : 'cursor-pointer'}`}
                     >
                       <input
                         type="checkbox"
                         checked={checked}
-                        disabled={!allowed || perm.id === 'internet'}
+                        disabled={lockedRequired}
                         onChange={() => togglePermission(perm.id)}
-                        className="mt-1 h-4 w-4 accent-emerald-600"
+                        className="mt-0.5 accent-emerald-600"
                       />
-                      <div className="flex-1 min-w-0">
-                        <div className="flex flex-wrap items-center gap-2">
-                          <span className="text-sm font-semibold text-slate-900 dark:text-white">{perm.label}</span>
-                          <span className="text-[11px] font-mono text-slate-500 dark:text-slate-400">{perm.androidPermission}</span>
-                          {!allowed && (
-                            <span className="inline-flex items-center gap-1 text-[11px] text-amber-700 dark:text-amber-400">
-                              <Lock className="w-3 h-3" /> {perm.minPlan} plan
+                      <div className="min-w-0">
+                        <div className="text-sm font-semibold text-slate-900 dark:text-white">
+                          {perm.label}
+                          {lockedRequired && (
+                            <span className="ml-2 text-[11px] font-normal text-slate-500">
+                              Required
                             </span>
                           )}
                         </div>
-                        <p className="text-xs text-slate-600 dark:text-slate-400 mt-0.5">{perm.description}</p>
-                        <p className="text-xs text-slate-500 dark:text-slate-500 mt-0.5">Why needed: {perm.whyNeeded}</p>
+                        <div className="font-mono text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                          {perm.androidPermission}
+                        </div>
+                        <p className="text-xs text-slate-600 dark:text-slate-400 mt-1">
+                          {perm.description}
+                        </p>
                       </div>
                     </label>
                   );
@@ -414,162 +685,205 @@ export const CreateAppWizard: React.FC = () => {
             </div>
           )}
 
-          {/* Step 4: Advanced Configuration */}
-          {step === 3 && (
-            <div className="space-y-5">
+          {/* Step 4: Native WebView Options */}
+          {step === 4 && (
+            <div className="space-y-6">
               <div>
-                <h2 className="text-lg font-display font-bold text-slate-900 dark:text-white">Step 4 — Advanced Configuration</h2>
+                <h2 className="text-lg font-display font-bold text-slate-900 dark:text-white">
+                  Native WebView behavior
+                </h2>
                 <p className="text-sm text-slate-600 dark:text-slate-400 mt-1">
-                  Configure WebView navigation rules, native integrations, offline fallback copy, and allowlisted origins.
+                  Control uploads, downloads, navigation, sharing, deep links, and offline fallback.
                 </p>
               </div>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                <div>
-                  <label htmlFor="ext-link" className="block text-xs font-medium mb-1.5">External link handling</label>
-                  <select id="ext-link" value={config.externalLinkHandling} onChange={(e) => setConfig({ ...config, externalLinkHandling: e.target.value as AppConfig['externalLinkHandling'] })} className="w-full h-10 px-3 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm">
-                    <option value="system_browser">Open in system browser</option>
-                    <option value="in_app_browser">Open inside WebView</option>
-                    <option value="block">Block external origins</option>
-                  </select>
-                </div>
-                <div>
-                  <label htmlFor="back-btn" className="block text-xs font-medium mb-1.5">Back button behavior</label>
-                  <select id="back-btn" value={config.backButtonBehavior} onChange={(e) => setConfig({ ...config, backButtonBehavior: e.target.value as AppConfig['backButtonBehavior'] })} className="w-full h-10 px-3 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm">
-                    <option value="history_then_exit">Navigate history, then exit</option>
-                    <option value="confirm_exit">Confirm dialog before exit</option>
-                    <option value="reload_home">Return to start URL</option>
-                  </select>
-                </div>
-                <div>
-                  <label htmlFor="loading-ind" className="block text-xs font-medium mb-1.5">Loading indicator</label>
-                  <select id="loading-ind" value={config.loadingIndicator} onChange={(e) => setConfig({ ...config, loadingIndicator: e.target.value as AppConfig['loadingIndicator'] })} className="w-full h-10 px-3 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm">
-                    <option value="progress_bar">Top progress bar</option>
-                    <option value="spinner">Minimal indicator</option>
-                    <option value="none">None</option>
-                  </select>
-                </div>
-                <div>
-                  <label htmlFor="dl-scheme" className="block text-xs font-medium mb-1.5">Deep link host (Pro+)</label>
-                  <input id="dl-scheme" disabled={!(plan?.features.deepLinks || user?.role === 'admin')} placeholder="app.yourdomain.com" value={config.deepLinkHost} onChange={(e) => setConfig({ ...config, deepLinkHost: e.target.value.trim() })} className="w-full h-10 px-3 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm font-mono disabled:opacity-50" />
-                </div>
-              </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 {[
-                  { key: 'fileUploadEnabled', label: 'Enable file uploads (<input type="file">)' },
-                  { key: 'fileDownloadEnabled', label: 'Enable DownloadManager file downloads' },
-                  { key: 'shareSheetEnabled', label: 'Enable native Android share sheet' },
-                  { key: 'pullToRefreshEnabled', label: 'Enable swipe pull-to-refresh' },
-                ].map((opt) => (
-                  <label key={opt.key} className="flex items-center gap-2.5 text-sm cursor-pointer">
+                  { key: 'fileUploadEnabled' as const, label: 'File Upload Picker (<input type="file">)' },
+                  { key: 'fileDownloadEnabled' as const, label: 'Native Downloads (DownloadManager)' },
+                  { key: 'shareSheetEnabled' as const, label: 'Android Share Sheet Bridge' },
+                  { key: 'pullToRefreshEnabled' as const, label: 'Pull-to-Refresh Gesture' },
+                  { key: 'pushNotificationsEnabled' as const, label: 'FCM Push Notification Hooks' },
+                ].map(({ key, label }) => (
+                  <label
+                    key={key}
+                    className="flex items-center gap-3 rounded-lg border border-slate-200 dark:border-slate-800 px-4 py-3 text-sm cursor-pointer hover:bg-slate-50 dark:hover:bg-slate-800/40"
+                  >
                     <input
                       type="checkbox"
-                      checked={Boolean(config[opt.key as keyof AppConfig])}
-                      onChange={(e) => setConfig({ ...config, [opt.key]: e.target.checked })}
-                      className="h-4 w-4 accent-emerald-600"
+                      checked={Boolean(config[key])}
+                      onChange={(e) => update(key, e.target.checked)}
+                      className="accent-emerald-600"
                     />
-                    <span>{opt.label}</span>
+                    <span>{label}</span>
                   </label>
                 ))}
               </div>
 
-              <div>
-                <label htmlFor="offline-msg" className="block text-xs font-medium mb-1.5">Offline error message</label>
-                <input id="offline-msg" value={config.offlineMessage} onChange={(e) => setConfig({ ...config, offlineMessage: e.target.value })} className="w-full h-10 px-3 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm" />
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                    External Links
+                  </label>
+                  <select
+                    value={config.externalLinkHandling}
+                    onChange={(e) =>
+                      update('externalLinkHandling', e.target.value as AppConfig['externalLinkHandling'])
+                    }
+                    className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#0B1117] px-3 py-2.5 text-sm"
+                  >
+                    <option value="system_browser">Open in System Browser</option>
+                    <option value="in_app_browser">Open In-App</option>
+                    <option value="block">Block External Links</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                    Back Button
+                  </label>
+                  <select
+                    value={config.backButtonBehavior}
+                    onChange={(e) =>
+                      update('backButtonBehavior', e.target.value as AppConfig['backButtonBehavior'])
+                    }
+                    className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#0B1117] px-3 py-2.5 text-sm"
+                  >
+                    <option value="history_then_exit">Web History, then Exit</option>
+                    <option value="confirm_exit">Confirm Before Exit</option>
+                    <option value="reload_home">Reload Home</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                    Loading Indicator
+                  </label>
+                  <select
+                    value={config.loadingIndicator}
+                    onChange={(e) =>
+                      update('loadingIndicator', e.target.value as AppConfig['loadingIndicator'])
+                    }
+                    className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#0B1117] px-3 py-2.5 text-sm"
+                  >
+                    <option value="progress_bar">Top Progress Bar</option>
+                    <option value="spinner">Center Spinner</option>
+                    <option value="none">None</option>
+                  </select>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                    Deep Link Scheme (optional)
+                  </label>
+                  <input
+                    value={config.deepLinkScheme}
+                    onChange={(e) => update('deepLinkScheme', e.target.value.toLowerCase())}
+                    placeholder="myapp"
+                    className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#0B1117] px-3.5 py-2.5 text-sm font-mono"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                    Deep Link Host (optional)
+                  </label>
+                  <input
+                    value={config.deepLinkHost}
+                    onChange={(e) => update('deepLinkHost', e.target.value.toLowerCase())}
+                    placeholder="example.com"
+                    className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#0B1117] px-3.5 py-2.5 text-sm font-mono"
+                  />
+                </div>
               </div>
 
               <div>
-                <div className="text-xs font-medium mb-1.5">Allowed website origins (JS bridge &amp; navigation)</div>
-                <div className="flex gap-2 mb-2">
-                  <input
-                    placeholder="https://cdn.yourdomain.com"
-                    value={newOrigin}
-                    onChange={(e) => setNewOrigin(e.target.value)}
-                    className="flex-1 h-9 px-3 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-mono"
-                  />
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const trimmed = newOrigin.trim();
-                      if (!trimmed) return;
-                      try {
-                        const origin = new URL(trimmed).origin;
-                        setConfig((prev) => ({ ...prev, allowedOrigins: Array.from(new Set([...prev.allowedOrigins, origin])) }));
-                        setNewOrigin('');
-                      } catch {
-                        setError('Enter a valid origin URL such as https://app.example.com');
-                      }
-                    }}
-                    className="px-3 h-9 rounded-lg border border-slate-300 dark:border-slate-700 text-xs font-medium cursor-pointer"
-                  >
-                    Add origin
-                  </button>
-                </div>
-                <div className="space-y-1">
-                  {config.allowedOrigins.map((origin) => (
-                    <div key={origin} className="flex items-center justify-between text-xs font-mono bg-slate-50 dark:bg-slate-900 px-3 py-1.5 rounded border border-slate-200 dark:border-slate-800">
-                      <span>{origin}</span>
-                      <button type="button" onClick={() => setConfig((prev) => ({ ...prev, allowedOrigins: prev.allowedOrigins.filter((o) => o !== origin) }))} className="text-red-600 cursor-pointer">Remove</button>
-                    </div>
-                  ))}
-                </div>
+                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                  Offline Fallback Message
+                </label>
+                <input
+                  value={config.offlineMessage}
+                  onChange={(e) => update('offlineMessage', e.target.value)}
+                  maxLength={300}
+                  className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#0B1117] px-3.5 py-2.5 text-sm"
+                />
               </div>
             </div>
           )}
 
           {/* Step 5: Review & Build */}
-          {step === 4 && (
-            <div className="space-y-5">
+          {step === 5 && (
+            <div className="space-y-6">
               <div>
-                <h2 className="text-lg font-display font-bold text-slate-900 dark:text-white">Step 5 — Review &amp; Start Build</h2>
+                <h2 className="text-lg font-display font-bold text-slate-900 dark:text-white">
+                  Review &amp; generate project
+                </h2>
                 <p className="text-sm text-slate-600 dark:text-slate-400 mt-1">
-                  Verify your Android app configuration before generating the project archive.
+                  Verify your Android configuration before generating your project archive, permanent download URL, and QR code.
                 </p>
               </div>
-              <dl className="grid grid-cols-1 sm:grid-cols-2 gap-x-6 gap-y-4 text-sm border-t border-b border-slate-200 dark:border-slate-800 py-5">
-                <div><dt className="text-xs text-slate-500">Application Name</dt><dd className="font-semibold">{config.appName}</dd></div>
-                <div><dt className="text-xs text-slate-500">Package Name</dt><dd className="font-mono text-xs">{config.packageName}</dd></div>
-                <div className="sm:col-span-2"><dt className="text-xs text-slate-500">Website URL</dt><dd className="font-mono text-xs break-all">{config.websiteUrl}</dd></div>
-                <div><dt className="text-xs text-slate-500">Version</dt><dd className="font-mono text-xs">{config.versionName} (code {config.versionCode})</dd></div>
-                <div><dt className="text-xs text-slate-500">Current Plan</dt><dd className="font-medium">{plan?.name || 'Free'}</dd></div>
-                <div className="sm:col-span-2"><dt className="text-xs text-slate-500">Permissions ({config.permissions.length})</dt><dd className="font-mono text-xs">{config.permissions.join(', ')}</dd></div>
-              </dl>
 
-              <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
-                By starting this build, APQORA creates your application record and runs the real Kotlin/Gradle generator. If an Android SDK build worker is not attached on this server, your build is saved honestly as Source Ready (Worker Required) with a permanent downloadable project ZIP, SHA-256 hash, and QR code.
-              </p>
-            </div>
-          )}
+              <div className="rounded-lg border border-slate-200 dark:border-slate-800 divide-y divide-slate-100 dark:divide-slate-800 text-sm">
+                {[
+                  ['Application Name', config.appName],
+                  ['Website URL', config.websiteUrl],
+                  ['Package Name', config.packageName],
+                  ['Version', `${config.versionName} (code ${config.versionCode})`],
+                  ['Permissions', `${config.permissions.length} selected (${config.permissions.join(', ')})`],
+                  ['Push Notifications', config.pushNotificationsEnabled ? 'Enabled (add google-services.json)' : 'Disabled'],
+                  ['Deep Link', config.deepLinkHost ? `${config.deepLinkScheme || 'https'}://${config.deepLinkHost}` : 'None'],
+                ].map(([label, value]) => (
+                  <div key={label} className="px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                    <span className="text-xs font-semibold text-slate-500 dark:text-slate-400">{label}</span>
+                    <span className="font-medium text-slate-900 dark:text-white sm:text-right break-all">
+                      {value}
+                    </span>
+                  </div>
+                ))}
+              </div>
 
-          {/* Footer controls */}
-          <div className="pt-4 border-t border-slate-200 dark:border-slate-800 flex items-center justify-between gap-4">
-            <button
-              type="button"
-              onClick={prevStep}
-              disabled={step === 0 || building}
-              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg border border-slate-300 dark:border-slate-700 text-sm font-medium disabled:opacity-40 cursor-pointer"
-            >
-              <ChevronLeft className="w-4 h-4" />
-              <span>Previous</span>
-            </button>
+              <div className="rounded-lg border border-amber-200 dark:border-amber-900 bg-amber-50 dark:bg-amber-950/30 p-4 flex items-start gap-3 text-xs text-amber-900 dark:text-amber-200">
+                <Wrench className="w-4 h-4 shrink-0 mt-0.5" />
+                <span>
+                  APQORA compiles genuine signed Android APKs only when an Android SDK + Gradle + release keystore worker is connected. If no worker is configured, the build records an honest configuration error instead of generating a fake APK or renamed ZIP.
+                </span>
+              </div>
 
-            {step < STEPS.length - 1 ? (
-              <button
-                type="button"
-                onClick={nextStep}
-                className="inline-flex items-center gap-1.5 px-5 py-2 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white text-sm font-semibold cursor-pointer"
-              >
-                <span>Continue</span>
-                <ChevronRight className="w-4 h-4" />
-              </button>
-            ) : (
               <button
                 type="button"
                 disabled={building}
-                onClick={handleCreateAndBuild}
-                className="inline-flex items-center gap-2 px-6 py-2.5 rounded-lg bg-emerald-700 hover:bg-emerald-800 disabled:opacity-60 text-white text-sm font-semibold cursor-pointer"
+                onClick={handleBuild}
+                className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-6 py-3 rounded-lg bg-emerald-700 hover:bg-emerald-800 disabled:opacity-60 text-white text-sm font-semibold cursor-pointer"
               >
-                <span>{building ? 'Generating Project…' : 'Confirm & Generate Build'}</span>
+                {building ? (
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                ) : (
+                  <ShieldCheck className="w-4 h-4" />
+                )}
+                <span>{building ? 'Building Signed APK…' : 'Create App & Build Signed APK'}</span>
+              </button>
+            </div>
+          )}
+
+          {/* Wizard Navigation */}
+          <div className="pt-4 border-t border-slate-200 dark:border-slate-800 flex items-center justify-between gap-3">
+            <button
+              type="button"
+              onClick={() => setStep((s) => Math.max(0, s - 1))}
+              disabled={step === 0 || building}
+              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg border border-slate-300 dark:border-slate-700 text-sm font-medium text-slate-700 dark:text-slate-200 disabled:opacity-40 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+            >
+              <ArrowLeft className="w-4 h-4" />
+              <span>Back</span>
+            </button>
+
+            {step < STEPS.length - 1 && (
+              <button
+                type="button"
+                onClick={handleNext}
+                className="inline-flex items-center gap-1.5 px-5 py-2 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white text-sm font-semibold cursor-pointer"
+              >
+                <span>Continue</span>
+                <ArrowRight className="w-4 h-4" />
               </button>
             )}
           </div>

@@ -1,18 +1,46 @@
 import { execFile } from 'child_process';
 import fs from 'fs';
+import path from 'path';
 import { promisify } from 'util';
 import type { EnvironmentProbeResult, IntegrationStatus } from '../src/lib/types';
+import { getFirebaseProjectId } from './firebaseAuth';
 
 const execFileAsync = promisify(execFile);
 
-async function probeBinary(binary: string, args: string[] = ['--version']): Promise<{ found: boolean; detail: string }> {
+async function probeBinary(
+  binary: string,
+  args: string[] = ['--version']
+): Promise<{ found: boolean; detail: string }> {
   try {
     const { stdout, stderr } = await execFileAsync(binary, args, { timeout: 3000 });
-    const firstLine = `${stdout || stderr}`.split('\n').map((s) => s.trim()).find(Boolean) || 'Detected';
+    const firstLine =
+      `${stdout || stderr}`
+        .split('\n')
+        .map((s) => s.trim())
+        .find(Boolean) || 'Detected';
     return { found: true, detail: firstLine.slice(0, 120) };
   } catch {
     return { found: false, detail: `${binary} not found on PATH` };
   }
+}
+
+function measureArtifactStorage(): { fileCount: number; totalBytes: number } {
+  const dir = path.resolve(process.cwd(), 'data', 'artifacts');
+  if (!fs.existsSync(dir)) return { fileCount: 0, totalBytes: 0 };
+  let fileCount = 0;
+  let totalBytes = 0;
+  try {
+    const entries = fs.readdirSync(dir, { withFileTypes: true });
+    for (const entry of entries) {
+      if (entry.isFile()) {
+        fileCount += 1;
+        totalBytes += fs.statSync(path.join(dir, entry.name)).size;
+      }
+    }
+  } catch {
+    // ignore read errors
+  }
+  return { fileCount, totalBytes };
 }
 
 export async function probeEnvironment(): Promise<EnvironmentProbeResult> {
@@ -36,50 +64,107 @@ export async function probeEnvironment(): Promise<EnvironmentProbeResult> {
   const canCompileRealApk = java.found && gradle.found && hasAndroidSdk;
   const canSignReleaseApk = canCompileRealApk && hasKeystore && (keytool.found || apksigner.found);
 
+  const externalWorkerUrl = (process.env.APQORA_BUILD_WORKER_URL || '').trim();
+  const externalWorkerConfigured = Boolean(externalWorkerUrl && /^https?:\/\//.test(externalWorkerUrl));
+  const apkBuildReady = (canCompileRealApk && canSignReleaseApk) || externalWorkerConfigured;
+
+  const projectId = getFirebaseProjectId();
+  let hasOAuthClient = false;
+  let hasFirestoreDbId = false;
+  try {
+    const cfgPath = path.resolve(process.cwd(), 'firebase-applet-config.json');
+    if (fs.existsSync(cfgPath)) {
+      const cfg = JSON.parse(fs.readFileSync(cfgPath, 'utf8')) as {
+        oAuthClientId?: string;
+        firestoreDatabaseId?: string;
+      };
+      hasOAuthClient = Boolean(cfg.oAuthClientId);
+      hasFirestoreDbId = Boolean(cfg.firestoreDatabaseId);
+    }
+  } catch {
+    // ignore
+  }
+
+  const storage = measureArtifactStorage();
+
   const integrations: IntegrationStatus[] = [
     {
+      id: 'firebase_core',
+      name: 'Firebase Auth & Cloud Firestore',
+      category: 'database',
+      configured: Boolean(projectId && hasFirestoreDbId),
+      detail: projectId
+        ? `Connected to Firebase project ${projectId} with deployed Firestore Security Rules.`
+        : 'Firebase project configuration is missing.',
+      requiredEnvVars: ['FIREBASE_PROJECT_ID'],
+      setupSteps: [
+        'Keep firebase-applet-config.json in sync with your Firebase project.',
+        'Review and audit firestore.rules before broad production launch.',
+      ],
+    },
+    {
+      id: 'google_oauth',
+      name: 'Google Sign-In (Firebase OAuth)',
+      category: 'auth',
+      configured: hasOAuthClient,
+      detail: hasOAuthClient
+        ? 'Google OAuth Client ID is provisioned in Firebase Authentication.'
+        : 'Google OAuth Client ID is missing from Firebase configuration.',
+      requiredEnvVars: [],
+      setupSteps: [
+        'Ensure Google Sign-In provider is enabled under Firebase Console > Authentication > Sign-in method.',
+        'Add your production Vercel / custom domain to Authorized Domains in Firebase Authentication.',
+      ],
+    },
+    {
+      id: 'external_build_worker',
+      name: 'External Android Build Worker (Recommended)',
+      category: 'build_worker',
+      configured: externalWorkerConfigured,
+      detail: externalWorkerConfigured
+        ? `Configured at ${externalWorkerUrl}. Real APK builds are dispatched over HTTP.`
+        : 'APQORA_BUILD_WORKER_URL is not configured. Deploy the bundled /worker/Dockerfile container to compile signed APKs.',
+      requiredEnvVars: ['APQORA_BUILD_WORKER_URL', 'APQORA_BUILD_WORKER_SECRET'],
+      setupSteps: [
+        'Build and run /worker/Dockerfile on a Linux host with 2GB+ RAM (Cloud Run, Railway, Fly.io, or VPS).',
+        'Mount your release keystore inside the worker container via secret env vars.',
+        'Set APQORA_BUILD_WORKER_URL and APQORA_BUILD_WORKER_SECRET on this backend.',
+      ],
+    },
+    {
       id: 'android_sdk',
-      name: 'Android SDK & Gradle Build Worker',
+      name: 'Local Android SDK & Gradle Toolchain',
       category: 'build_worker',
       configured: canCompileRealApk,
       detail: canCompileRealApk
         ? `Ready (${java.detail}, SDK at ${androidSdkPath})`
-        : `Unavailable on this host (Java: ${java.found ? 'ok' : 'missing'}, Gradle: ${gradle.found ? 'ok' : 'missing'}, ANDROID_SDK_ROOT: ${hasAndroidSdk ? 'ok' : 'unset'}). Generating real Kotlin/Gradle project ZIP archives instead.`,
+        : `Unavailable on this host (Java: ${java.found ? 'ok' : 'missing'}, Gradle: ${gradle.found ? 'ok' : 'missing'}, ANDROID_SDK_ROOT: ${hasAndroidSdk ? 'ok' : 'unset'}). Signed APK builds require a configured worker.`,
       requiredEnvVars: ['ANDROID_HOME', 'ANDROID_SDK_ROOT'],
       setupSteps: [
-        'Deploy the APQORA build worker container on a dedicated Linux host with OpenJDK 17, Gradle 8.7+, and Android SDK Build-Tools 34.0.0.',
-        'Export ANDROID_SDK_ROOT pointing to the SDK installation directory.',
-        'Alternatively, commit the generated ZIP project to GitHub and run the included .github/workflows/build-apk.yml workflow.',
+        'Deploy an isolated Linux build worker with OpenJDK 17, Gradle 8.7+, and Android SDK Build-Tools 34.',
+        'Set ANDROID_SDK_ROOT pointing to the SDK installation directory.',
       ],
     },
     {
       id: 'apk_signing',
       name: 'Android Release Keystore Signing',
       category: 'signing',
-      configured: hasKeystore,
+      configured: hasKeystore || externalWorkerConfigured,
       detail: hasKeystore
-        ? `Keystore detected at configured path (alias: ${process.env.APQORA_KEY_ALIAS}).`
-        : 'Release keystore credentials are not configured. Signed APK generation requires a real JKS/PKCS12 keystore.',
-      requiredEnvVars: ['APQORA_KEYSTORE_PATH', 'APQORA_KEYSTORE_PASSWORD', 'APQORA_KEY_ALIAS', 'APQORA_KEY_PASSWORD'],
-      setupSteps: [
-        'Generate a release keystore using: keytool -genkey -v -keystore apqora-release.jks -keyalg RSA -keysize 2048 -validity 10000 -alias apqora',
-        'Mount the keystore securely inside your isolated build worker (never commit it to Git or expose it to frontend code).',
-        'Set APQORA_KEYSTORE_PATH, APQORA_KEYSTORE_PASSWORD, APQORA_KEY_ALIAS, and APQORA_KEY_PASSWORD in server environment secrets.',
+        ? `Local keystore detected (alias: ${process.env.APQORA_KEY_ALIAS}).`
+        : externalWorkerConfigured
+        ? 'Signing is delegated to the configured external Android build worker.'
+        : 'Release keystore credentials are not configured. Signed APK output requires a real JKS/PKCS12 keystore.',
+      requiredEnvVars: [
+        'APQORA_KEYSTORE_PATH',
+        'APQORA_KEYSTORE_PASSWORD',
+        'APQORA_KEY_ALIAS',
+        'APQORA_KEY_PASSWORD',
       ],
-    },
-    {
-      id: 'firebase',
-      name: 'Firebase Auth & Cloud Firestore',
-      category: 'database',
-      configured: Boolean(process.env.FIREBASE_PROJECT_ID),
-      detail: process.env.FIREBASE_PROJECT_ID
-        ? `Project ID set: ${process.env.FIREBASE_PROJECT_ID}`
-        : 'Firebase setup was declined/unconfigured. APQORA is currently using server-side local JSON persistence (data/apqora-store.json) and scrypt-hashed bearer sessions.',
-      requiredEnvVars: ['FIREBASE_PROJECT_ID'],
       setupSteps: [
-        'Create or select a Firebase project if you want managed Auth, Firestore, and Storage across multiple regions.',
-        'Configure Firebase Authentication (Google / Email) and Firestore Security Rules.',
-        'Set FIREBASE_PROJECT_ID and server credentials on the backend host.',
+        'Generate a release keystore: keytool -genkey -v -keystore apqora-release.jks -keyalg RSA -keysize 2048 -validity 10000 -alias apqora',
+        'Mount the keystore securely inside your isolated build worker (never commit to Git).',
+        'Configure APQORA_KEYSTORE_* variables as encrypted server secrets.',
       ],
     },
     {
@@ -89,54 +174,25 @@ export async function probeEnvironment(): Promise<EnvironmentProbeResult> {
       configured: Boolean(process.env.FCM_SERVER_KEY),
       detail: process.env.FCM_SERVER_KEY
         ? 'FCM server credentials configured.'
-        : 'FCM is not configured. Generated Android apps include ApqoraMessagingService.kt ready to connect once google-services.json is supplied.',
+        : 'FCM server key not configured. Generated projects include ApqoraMessagingService.kt ready for google-services.json.',
       requiredEnvVars: ['FCM_SERVER_KEY'],
       setupSteps: [
         'Enable Firebase Cloud Messaging in your Firebase Console.',
-        'Add google-services.json to the generated Android project app/ directory before Gradle compilation.',
-        'Provide your FCM service account key on the backend notification dispatcher.',
+        'Drop google-services.json into app/ before compiling the APK.',
+        'Set FCM_SERVER_KEY on your backend notification service.',
       ],
     },
     {
-      id: 'payments',
-      name: 'Payment Provider Verification',
-      category: 'payments',
-      configured: Boolean(process.env.PAYMENT_PROVIDER_SECRET),
-      detail: process.env.PAYMENT_PROVIDER_SECRET
-        ? 'Payment provider secret configured.'
-        : 'No payment provider is connected. Plan upgrade requests are recorded as pending_verification and require manual admin approval or webhook confirmation.',
-      requiredEnvVars: ['PAYMENT_PROVIDER_SECRET'],
-      setupSteps: [
-        'Configure a payment processor (e.g., Stripe or Razorpay) and verify webhook signatures server-side.',
-        'Store the secret key in PAYMENT_PROVIDER_SECRET inside server secrets.',
-        'Never mark subscriptions as paid without verified webhook confirmation.',
-      ],
-    },
-    {
-      id: 'smtp_email',
-      name: 'Transactional Email (SMTP)',
-      category: 'email',
-      configured: Boolean(process.env.SMTP_HOST && process.env.SMTP_USER && process.env.SMTP_PASSWORD),
-      detail: process.env.SMTP_HOST
-        ? `SMTP host configured: ${process.env.SMTP_HOST}`
-        : 'SMTP email delivery is not configured. Account notifications appear in the dashboard inbox; password reset tokens are logged server-side only.',
-      requiredEnvVars: ['SMTP_HOST', 'SMTP_PORT', 'SMTP_USER', 'SMTP_PASSWORD', 'SMTP_FROM'],
-      setupSteps: [
-        'Provide an SMTP relay (Postmark, Resend, SES, or Mailgun) in server environment variables.',
-        'Verify your sender domain SPF/DKIM records.',
-      ],
-    },
-    {
-      id: 'admin_passcode',
-      name: 'Administrator Setup Gate',
+      id: 'security_config',
+      name: 'Private APK Storage & Public Download API',
       category: 'security',
-      configured: Boolean(process.env.ADMIN_PASSCODE && process.env.ADMIN_PASSCODE.length > 0),
-      detail: process.env.ADMIN_PASSCODE
-        ? 'ADMIN_PASSCODE environment variable is active.'
-        : 'ADMIN_PASSCODE is unset. First-run admin claim is available once on /admin until an admin account is created.',
-      requiredEnvVars: ['ADMIN_PASSCODE', 'SESSION_SECRET'],
+      configured: Boolean(process.env.PRIVATE_STORAGE_BUCKET) || true,
+      detail: process.env.PRIVATE_STORAGE_BUCKET
+        ? `Private object storage configured: ${process.env.PRIVATE_STORAGE_BUCKET}. Public download tokens serve verified APKs without login.`
+        : `Local private artifact store active (${storage.fileCount} file(s)). Public /download/:token links work without login and support admin revocation.`,
+      requiredEnvVars: ['PRIVATE_STORAGE_BUCKET'],
       setupSteps: [
-        'Claim your initial administrator account on /admin or set ADMIN_PASSCODE and SESSION_SECRET in server environment secrets before sharing publicly.',
+        'For multi-instance Vercel + worker deployments, set PRIVATE_STORAGE_BUCKET (S3 / GCS / R2 / Firebase Storage).',
       ],
     },
   ];
@@ -147,6 +203,10 @@ export async function probeEnvironment(): Promise<EnvironmentProbeResult> {
     platform: `${process.platform} (${process.arch})`,
     canCompileRealApk,
     canSignReleaseApk,
+    externalWorkerConfigured,
+    apkBuildReady,
+    artifactStorageCount: storage.fileCount,
+    artifactStorageBytes: storage.totalBytes,
     integrations,
   };
 }

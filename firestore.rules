@@ -1,0 +1,516 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global default deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // ---------------------------------------------------------
+    // Core Helpers
+    // ---------------------------------------------------------
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isOwner(uid) {
+      return isSignedIn() && request.auth.uid == uid;
+    }
+
+    function isVerifiedEmail() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isBootstrappedSuperAdmin() {
+      return isVerifiedEmail() && request.auth.token.email == 'nbgamer126@gmail.com';
+    }
+
+    function hasAdminDoc() {
+      return isSignedIn() && exists(/databases/$(database)/documents/admins/$(request.auth.uid));
+    }
+
+    function adminRole() {
+      return get(/databases/$(database)/documents/admins/$(request.auth.uid)).data.role;
+    }
+
+    function isSuperAdmin() {
+      return isBootstrappedSuperAdmin() || (hasAdminDoc() && adminRole() == 'super_admin');
+    }
+
+    function isAdmin() {
+      return isSuperAdmin() || (hasAdminDoc() && adminRole() == 'admin');
+    }
+
+    function isAnyAdmin() {
+      return isSuperAdmin() || (hasAdminDoc() && adminRole() in ['super_admin', 'admin', 'support_admin']);
+    }
+
+    function isOptionalString(data, key, maxLen) {
+      return !(key in data) || data[key] == null || (data[key] is string && data[key].size() <= maxLen);
+    }
+
+    function isOptionalInt(data, key, minVal, maxVal) {
+      return !(key in data) || data[key] == null || (data[key] is int && data[key] >= minVal && data[key] <= maxVal);
+    }
+
+    // ---------------------------------------------------------
+    // Validation Blueprints
+    // ---------------------------------------------------------
+    function isValidUserData(data) {
+      return data.keys().hasAll(['uid', 'fullName', 'email', 'role', 'status', 'emailVerified', 'buildsUsedThisMonth', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly([
+          'uid', 'fullName', 'email', 'avatarUrl', 'role', 'status', 'emailVerified',
+          'providerIds', 'customMaxApps', 'customMaxBuildsPerMonth',
+          'buildsUsedThisMonth', 'totalApps', 'totalDownloads',
+          'deletionRequestedAt', 'lastLoginAt', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.uid)
+        && data.fullName is string && data.fullName.size() >= 1 && data.fullName.size() <= 100
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 150
+        && isOptionalString(data, 'avatarUrl', 200000)
+        && data.role in ['user', 'support_admin', 'admin', 'super_admin']
+        && data.status in ['active', 'suspended', 'pending_deletion']
+        && data.emailVerified is bool
+        && (!('providerIds' in data) || (data.providerIds is list && data.providerIds.size() <= 10))
+        && isOptionalInt(data, 'customMaxApps', 0, 100000)
+        && isOptionalInt(data, 'customMaxBuildsPerMonth', 0, 1000000)
+        && data.buildsUsedThisMonth is int && data.buildsUsedThisMonth >= 0 && data.buildsUsedThisMonth <= 1000000
+        && isOptionalInt(data, 'totalApps', 0, 100000)
+        && isOptionalInt(data, 'totalDownloads', 0, 100000000)
+        && isOptionalString(data, 'deletionRequestedAt', 64)
+        && isOptionalString(data, 'lastLoginAt', 64)
+        && data.createdAt is string && data.createdAt.size() <= 64
+        && data.updatedAt is string && data.updatedAt.size() <= 64;
+    }
+
+    function isValidAdminRoleData(data) {
+      return data.keys().hasAll(['uid', 'email', 'role', 'assignedBy', 'assignedAt'])
+        && data.keys().hasOnly(['uid', 'email', 'role', 'assignedBy', 'assignedAt'])
+        && isValidId(data.uid)
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 150
+        && data.role in ['support_admin', 'admin', 'super_admin']
+        && data.assignedBy is string && data.assignedBy.size() >= 1 && data.assignedBy.size() <= 128
+        && data.assignedAt is string && data.assignedAt.size() <= 64;
+    }
+
+    function isValidAdminNoteData(data) {
+      return data.keys().hasAll(['id', 'userId', 'authorId', 'authorEmail', 'content', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'userId', 'authorId', 'authorEmail', 'content', 'createdAt', 'updatedAt'])
+        && isValidId(data.id)
+        && isValidId(data.userId)
+        && isValidId(data.authorId)
+        && data.authorEmail is string && data.authorEmail.size() <= 150
+        && data.content is string && data.content.size() >= 1 && data.content.size() <= 2000
+        && data.createdAt is string && data.createdAt.size() <= 64
+        && data.updatedAt is string && data.updatedAt.size() <= 64;
+    }
+
+    function isValidApplicationData(data) {
+      return data.keys().hasAll([
+          'id', 'userId', 'ownerEmail', 'appName', 'packageName', 'websiteUrl',
+          'config', 'status', 'totalBuilds', 'totalDownloads', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'userId', 'ownerEmail', 'appName', 'packageName', 'websiteUrl',
+          'config', 'latestAnalysis', 'status', 'disableReason',
+          'lastBuildId', 'lastBuildStatus', 'totalBuilds', 'totalDownloads',
+          'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && isValidId(data.userId)
+        && data.ownerEmail is string && data.ownerEmail.size() <= 150
+        && data.appName is string && data.appName.size() >= 2 && data.appName.size() <= 60
+        && data.packageName is string && data.packageName.size() >= 5 && data.packageName.size() <= 150
+        && data.websiteUrl is string && data.websiteUrl.size() >= 4 && data.websiteUrl.size() <= 500
+        && data.config is map
+        && (!('latestAnalysis' in data) || data.latestAnalysis == null || data.latestAnalysis is map)
+        && data.status in ['active', 'disabled']
+        && isOptionalString(data, 'disableReason', 300)
+        && isOptionalString(data, 'lastBuildId', 128)
+        && isOptionalString(data, 'lastBuildStatus', 40)
+        && data.totalBuilds is int && data.totalBuilds >= 0 && data.totalBuilds <= 1000000
+        && data.totalDownloads is int && data.totalDownloads >= 0 && data.totalDownloads <= 100000000
+        && data.createdAt is string && data.createdAt.size() <= 64
+        && data.updatedAt is string && data.updatedAt.size() <= 64;
+    }
+
+    function isValidBuildData(data) {
+      return data.keys().hasAll([
+          'id', 'appId', 'userId', 'appName', 'packageName', 'versionName', 'versionCode',
+          'websiteUrl', 'permissions', 'status', 'downloadCount', 'workerMode', 'logs',
+          'startedAt', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'appId', 'userId', 'appName', 'packageName', 'versionName', 'versionCode',
+          'websiteUrl', 'permissions', 'status', 'artifactType', 'artifactFilename',
+          'artifactSizeBytes', 'sha256Checksum', 'downloadToken', 'downloadUrl',
+          'publicPageUrl', 'directDownloadUrl', 'downloadRevoked', 'revokedAt',
+          'revokedBy', 'revokedReason', 'downloadCount', 'lastDownloadedAt',
+          'iconDataUrl', 'apkVerified', 'signerFingerprint', 'sourceExportToken',
+          'sourceExportUrl', 'workerMode', 'logs', 'errorMessage',
+          'startedAt', 'completedAt', 'createdAt'
+        ])
+        && isValidId(data.id)
+        && isValidId(data.appId)
+        && isValidId(data.userId)
+        && data.appName is string && data.appName.size() >= 2 && data.appName.size() <= 60
+        && data.packageName is string && data.packageName.size() >= 5 && data.packageName.size() <= 150
+        && data.versionName is string && data.versionName.size() >= 1 && data.versionName.size() <= 32
+        && data.versionCode is int && data.versionCode >= 1
+        && data.websiteUrl is string && data.websiteUrl.size() <= 500
+        && data.permissions is list && data.permissions.size() <= 20
+        && data.status in ['pending', 'queued', 'initializing', 'building', 'signing', 'validating', 'completed', 'awaiting_worker', 'failed', 'cancelled']
+        && (!('artifactType' in data) || data.artifactType == null || data.artifactType in ['signed_apk', 'gradle_project_zip'])
+        && isOptionalString(data, 'artifactFilename', 200)
+        && isOptionalInt(data, 'artifactSizeBytes', 0, 2147483647)
+        && isOptionalString(data, 'sha256Checksum', 128)
+        && isOptionalString(data, 'downloadToken', 120)
+        && isOptionalString(data, 'downloadUrl', 500)
+        && isOptionalString(data, 'publicPageUrl', 500)
+        && isOptionalString(data, 'directDownloadUrl', 500)
+        && (!('downloadRevoked' in data) || data.downloadRevoked is bool)
+        && isOptionalString(data, 'revokedAt', 64)
+        && isOptionalString(data, 'revokedBy', 150)
+        && isOptionalString(data, 'revokedReason', 300)
+        && data.downloadCount is int && data.downloadCount >= 0 && data.downloadCount <= 100000000
+        && isOptionalString(data, 'lastDownloadedAt', 64)
+        && isOptionalString(data, 'iconDataUrl', 500000)
+        && (!('apkVerified' in data) || data.apkVerified is bool)
+        && isOptionalString(data, 'signerFingerprint', 150)
+        && isOptionalString(data, 'sourceExportToken', 120)
+        && isOptionalString(data, 'sourceExportUrl', 500)
+        && data.workerMode in ['android_sdk_worker', 'external_build_worker', 'source_generator_only', 'unavailable']
+        && data.logs is list && data.logs.size() <= 100
+        && isOptionalString(data, 'errorMessage', 1200)
+        && data.startedAt is string && data.startedAt.size() <= 64
+        && isOptionalString(data, 'completedAt', 64)
+        && data.createdAt is string && data.createdAt.size() <= 64;
+    }
+
+    function isValidDownloadEventData(data) {
+      return data.keys().hasAll(['id', 'buildId', 'appId', 'userId', 'token', 'downloadedAt', 'userAgent'])
+        && data.keys().hasOnly(['id', 'buildId', 'appId', 'userId', 'appName', 'versionName', 'token', 'downloadedAt', 'userAgent'])
+        && isValidId(data.id)
+        && isValidId(data.buildId)
+        && isValidId(data.appId)
+        && isValidId(data.userId)
+        && isOptionalString(data, 'appName', 60)
+        && isOptionalString(data, 'versionName', 32)
+        && data.token is string && data.token.size() >= 8 && data.token.size() <= 100
+        && data.downloadedAt is string && data.downloadedAt.size() <= 64
+        && data.userAgent is string && data.userAgent.size() <= 240;
+    }
+
+    function isValidNotificationData(data) {
+      return data.keys().hasAll(['id', 'userId', 'title', 'message', 'type', 'read', 'createdAt'])
+        && data.keys().hasOnly(['id', 'userId', 'title', 'message', 'type', 'read', 'link', 'createdAt'])
+        && isValidId(data.id)
+        && isValidId(data.userId)
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 140
+        && data.message is string && data.message.size() >= 1 && data.message.size() <= 600
+        && data.type in ['build', 'account', 'system', 'support']
+        && data.read is bool
+        && isOptionalString(data, 'link', 200)
+        && data.createdAt is string && data.createdAt.size() <= 64;
+    }
+
+    function isValidInquiryData(data) {
+      return data.keys().hasAll(['id', 'fullName', 'email', 'topic', 'message', 'status', 'resolved', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'userId', 'fullName', 'email', 'company', 'topic', 'message', 'status', 'resolved', 'adminReply', 'createdAt', 'updatedAt'])
+        && isValidId(data.id)
+        && isOptionalString(data, 'userId', 128)
+        && data.fullName is string && data.fullName.size() >= 2 && data.fullName.size() <= 100
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 150
+        && isOptionalString(data, 'company', 120)
+        && data.topic is string && data.topic.size() >= 2 && data.topic.size() <= 80
+        && data.message is string && data.message.size() >= 10 && data.message.size() <= 2000
+        && data.status in ['open', 'in_progress', 'resolved']
+        && data.resolved is bool
+        && isOptionalString(data, 'adminReply', 2000)
+        && data.createdAt is string && data.createdAt.size() <= 64
+        && data.updatedAt is string && data.updatedAt.size() <= 64;
+    }
+
+    function isValidAuditLogData(data) {
+      return data.keys().hasAll(['id', 'actorId', 'actorEmail', 'actorRole', 'action', 'targetType', 'targetId', 'details', 'createdAt'])
+        && data.keys().hasOnly(['id', 'actorId', 'actorEmail', 'actorRole', 'action', 'targetType', 'targetId', 'details', 'createdAt'])
+        && isValidId(data.id)
+        && isValidId(data.actorId)
+        && data.actorEmail is string && data.actorEmail.size() <= 150
+        && data.actorRole in ['support_admin', 'admin', 'super_admin']
+        && data.action is string && data.action.size() >= 2 && data.action.size() <= 100
+        && data.targetType is string && data.targetType.size() >= 2 && data.targetType.size() <= 60
+        && data.targetId is string && data.targetId.size() >= 1 && data.targetId.size() <= 128
+        && data.details is string && data.details.size() <= 1000
+        && data.createdAt is string && data.createdAt.size() <= 64;
+    }
+
+    function isValidPlatformSettingsData(data) {
+      return data.keys().hasAll([
+          'platformName', 'companyName', 'tagline', 'supportEmail',
+          'maintenanceMode', 'allowNewRegistrations', 'requireHttpsUrls',
+          'globalMaxAppsPerUser', 'globalMaxBuildsPerMonth', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'platformName', 'companyName', 'tagline', 'supportEmail',
+          'maintenanceMode', 'maintenanceMessage', 'allowNewRegistrations',
+          'requireHttpsUrls', 'maxUploadSizeMb', 'globalMaxAppsPerUser',
+          'globalMaxBuildsPerMonth', 'googleOAuthEnabled', 'fcmEnabled',
+          'buildWorkerUrl', 'storageBucketLabel', 'sessionTimeoutMinutes',
+          'auditLoggingEnabled', 'notificationsEnabled', 'updatedAt', 'updatedBy'
+        ])
+        && data.platformName is string && data.platformName.size() >= 2 && data.platformName.size() <= 40
+        && data.companyName is string && data.companyName.size() >= 2 && data.companyName.size() <= 60
+        && data.tagline is string && data.tagline.size() >= 4 && data.tagline.size() <= 140
+        && data.supportEmail is string && data.supportEmail.size() <= 150
+        && data.maintenanceMode is bool
+        && isOptionalString(data, 'maintenanceMessage', 300)
+        && data.allowNewRegistrations is bool
+        && data.requireHttpsUrls is bool
+        && isOptionalInt(data, 'maxUploadSizeMb', 1, 50)
+        && data.globalMaxAppsPerUser is int && data.globalMaxAppsPerUser >= 1 && data.globalMaxAppsPerUser <= 100000
+        && data.globalMaxBuildsPerMonth is int && data.globalMaxBuildsPerMonth >= 1 && data.globalMaxBuildsPerMonth <= 1000000
+        && (!('googleOAuthEnabled' in data) || data.googleOAuthEnabled is bool)
+        && (!('fcmEnabled' in data) || data.fcmEnabled is bool)
+        && isOptionalString(data, 'buildWorkerUrl', 300)
+        && isOptionalString(data, 'storageBucketLabel', 200)
+        && isOptionalInt(data, 'sessionTimeoutMinutes', 5, 43200)
+        && (!('auditLoggingEnabled' in data) || data.auditLoggingEnabled is bool)
+        && (!('notificationsEnabled' in data) || data.notificationsEnabled is bool)
+        && data.updatedAt is string && data.updatedAt.size() <= 64
+        && isOptionalString(data, 'updatedBy', 150);
+    }
+
+    // ---------------------------------------------------------
+    // Collection Rules
+    // ---------------------------------------------------------
+
+    // Users (PII isolated: owner or admin only; never self-promote role)
+    match /users/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAnyAdmin());
+      allow list: if isAnyAdmin();
+      allow create: if isValidId(userId)
+        && isOwner(userId)
+        && isValidUserData(incoming())
+        && incoming().uid == request.auth.uid
+        && incoming().status == 'active'
+        && incoming().buildsUsedThisMonth == 0
+        && (incoming().role == 'user' || (isBootstrappedSuperAdmin() && incoming().role == 'super_admin'));
+      allow update: if isValidId(userId)
+        && isValidUserData(incoming())
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && (
+          (isOwner(userId)
+            && incoming().role == existing().role
+            && incoming().email == existing().email
+            && incoming().customMaxApps == existing().customMaxApps
+            && incoming().customMaxBuildsPerMonth == existing().customMaxBuildsPerMonth
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'fullName', 'avatarUrl', 'emailVerified', 'providerIds',
+              'buildsUsedThisMonth', 'totalApps', 'totalDownloads',
+              'deletionRequestedAt', 'lastLoginAt', 'status', 'updatedAt'
+            ])
+            && (incoming().status == existing().status || (existing().status == 'active' && incoming().status == 'pending_deletion'))
+          )
+          || (isAdmin() && !isSuperAdmin()
+            && incoming().role == existing().role
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'fullName', 'status', 'customMaxApps', 'customMaxBuildsPerMonth', 'updatedAt'
+            ])
+          )
+          || (isSuperAdmin()
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'fullName', 'role', 'status', 'customMaxApps', 'customMaxBuildsPerMonth', 'emailVerified', 'updatedAt'
+            ])
+          )
+        );
+      allow delete: if isValidId(userId) && isAdmin();
+    }
+
+    // Admin Role Documents (only Super Admin can assign/revoke)
+    match /admins/{adminId} {
+      allow get: if isValidId(adminId) && (isOwner(adminId) || isAnyAdmin());
+      allow list: if isAnyAdmin();
+      allow create, update: if isValidId(adminId) && isSuperAdmin() && isValidAdminRoleData(incoming()) && incoming().uid == adminId;
+      allow delete: if isValidId(adminId) && isSuperAdmin();
+    }
+
+    // Internal Administrator Notes
+    match /adminNotes/{noteId} {
+      allow get: if isValidId(noteId) && isAnyAdmin();
+      allow list: if isAnyAdmin();
+      allow create: if isValidId(noteId)
+        && isAnyAdmin()
+        && isValidAdminNoteData(incoming())
+        && incoming().id == noteId
+        && incoming().authorId == request.auth.uid;
+      allow update: if isValidId(noteId)
+        && isAnyAdmin()
+        && isValidAdminNoteData(incoming())
+        && incoming().id == existing().id
+        && incoming().userId == existing().userId
+        && incoming().authorId == existing().authorId
+        && incoming().diff(existing()).affectedKeys().hasOnly(['content', 'updatedAt']);
+      allow delete: if isValidId(noteId) && isAdmin();
+    }
+
+    // Applications (owner-scoped + admin management)
+    match /applications/{appId} {
+      allow get: if isValidId(appId) && isSignedIn() && (existing().userId == request.auth.uid || isAnyAdmin());
+      allow list: if isSignedIn() && (existing().userId == request.auth.uid || isAnyAdmin());
+      allow create: if isValidId(appId)
+        && isSignedIn()
+        && isValidApplicationData(incoming())
+        && incoming().id == appId
+        && incoming().userId == request.auth.uid
+        && incoming().status == 'active'
+        && incoming().totalBuilds == 0
+        && incoming().totalDownloads == 0;
+      allow update: if isValidId(appId)
+        && isSignedIn()
+        && isValidApplicationData(incoming())
+        && incoming().id == existing().id
+        && incoming().userId == existing().userId
+        && incoming().createdAt == existing().createdAt
+        && (
+          (existing().userId == request.auth.uid
+            && incoming().status == existing().status
+            && incoming().disableReason == existing().disableReason
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'appName', 'packageName', 'websiteUrl', 'config', 'latestAnalysis',
+              'lastBuildId', 'lastBuildStatus', 'totalBuilds', 'totalDownloads', 'updatedAt'
+            ])
+          )
+          || (isAdmin()
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'status', 'disableReason', 'lastBuildId', 'lastBuildStatus', 'totalBuilds', 'updatedAt'
+            ])
+          )
+        );
+      allow delete: if isValidId(appId) && isSignedIn() && (existing().userId == request.auth.uid || isAdmin());
+    }
+
+    // Builds (immutable permanent download token/URL after creation)
+    match /builds/{buildId} {
+      allow get: if isValidId(buildId) && isSignedIn() && (existing().userId == request.auth.uid || isAnyAdmin());
+      allow list: if isSignedIn() && (existing().userId == request.auth.uid || isAnyAdmin());
+      allow create: if isValidId(buildId)
+        && isSignedIn()
+        && isValidBuildData(incoming())
+        && incoming().id == buildId
+        && (incoming().userId == request.auth.uid || isAdmin())
+        && exists(/databases/$(database)/documents/applications/$(incoming().appId));
+      allow update: if isValidId(buildId)
+        && isSignedIn()
+        && isValidBuildData(incoming())
+        && incoming().id == existing().id
+        && incoming().appId == existing().appId
+        && incoming().userId == existing().userId
+        && incoming().createdAt == existing().createdAt
+        && incoming().downloadToken == existing().downloadToken
+        && incoming().downloadUrl == existing().downloadUrl
+        && (
+          (existing().userId == request.auth.uid
+            && incoming().diff(existing()).affectedKeys().hasOnly(['downloadCount', 'lastDownloadedAt', 'sourceExportToken', 'sourceExportUrl'])
+          )
+          || (isAdmin()
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'status', 'errorMessage', 'completedAt', 'logs', 'downloadCount',
+              'lastDownloadedAt', 'downloadRevoked', 'revokedAt', 'revokedBy', 'revokedReason'
+            ])
+          )
+        );
+      allow delete: if isValidId(buildId) && isAdmin();
+    }
+
+    // Download Activity Events
+    match /downloadEvents/{eventId} {
+      allow get: if isValidId(eventId) && isSignedIn() && (existing().userId == request.auth.uid || isAnyAdmin());
+      allow list: if isSignedIn() && (existing().userId == request.auth.uid || isAnyAdmin());
+      allow create: if isValidId(eventId)
+        && isSignedIn()
+        && isValidDownloadEventData(incoming())
+        && incoming().id == eventId;
+      allow update, delete: if false;
+    }
+
+    // Notifications (owner-scoped)
+    match /notifications/{notifId} {
+      allow get: if isValidId(notifId) && isSignedIn() && (existing().userId == request.auth.uid || isAnyAdmin());
+      allow list: if isSignedIn() && (existing().userId == request.auth.uid || isAnyAdmin());
+      allow create: if isValidId(notifId)
+        && isSignedIn()
+        && isValidNotificationData(incoming())
+        && incoming().id == notifId
+        && (incoming().userId == request.auth.uid || isAnyAdmin());
+      allow update: if isValidId(notifId)
+        && isSignedIn()
+        && isValidNotificationData(incoming())
+        && incoming().id == existing().id
+        && incoming().userId == existing().userId
+        && incoming().diff(existing()).affectedKeys().hasOnly(['read'])
+        && (existing().userId == request.auth.uid || isAnyAdmin());
+      allow delete: if isValidId(notifId) && isSignedIn() && (existing().userId == request.auth.uid || isAdmin());
+    }
+
+    // Contact & Support Inquiries
+    match /inquiries/{inquiryId} {
+      allow get: if isValidId(inquiryId) && (isAnyAdmin() || (isSignedIn() && existing().userId == request.auth.uid));
+      allow list: if isAnyAdmin() || (isSignedIn() && existing().userId == request.auth.uid);
+      allow create: if isValidId(inquiryId)
+        && isValidInquiryData(incoming())
+        && incoming().id == inquiryId
+        && incoming().status == 'open'
+        && incoming().resolved == false
+        && (!('userId' in incoming()) || incoming().userId == null || (isSignedIn() && incoming().userId == request.auth.uid));
+      allow update: if isValidId(inquiryId)
+        && isAnyAdmin()
+        && isValidInquiryData(incoming())
+        && incoming().id == existing().id
+        && incoming().createdAt == existing().createdAt
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'resolved', 'adminReply', 'updatedAt']);
+      allow delete: if isValidId(inquiryId) && isAdmin();
+    }
+
+    // Immutable Administrator Audit Logs
+    match /auditLogs/{logId} {
+      allow get: if isValidId(logId) && isAnyAdmin();
+      allow list: if isAnyAdmin();
+      allow create: if isValidId(logId)
+        && isAnyAdmin()
+        && isValidAuditLogData(incoming())
+        && incoming().id == logId
+        && incoming().actorId == request.auth.uid;
+      allow update, delete: if false;
+    }
+
+    // Global Platform Settings (non-secret; readable for branding/maintenance banner)
+    match /platformSettings/{settingId} {
+      allow get: if settingId == 'global';
+      allow list: if false;
+      allow create, update: if settingId == 'global' && isAdmin() && isValidPlatformSettingsData(incoming());
+      allow delete: if false;
+    }
+
+    // Connectivity probe doc for startup check
+    match /test/connection {
+      allow get: if true;
+      allow list, write: if false;
+    }
+  }
+}

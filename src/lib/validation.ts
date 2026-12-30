@@ -1,4 +1,4 @@
-import { PLAN_RANK, PlanRecord, PermissionKey, PERMISSION_CATALOG } from './types';
+import type { AdminRoleType, UserRole } from './types';
 
 export const PACKAGE_NAME_REGEX = /^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*){2,}$/;
 export const SEMVER_REGEX = /^\d+\.\d+(\.\d+)?(-[a-zA-Z0-9.]+)?$/;
@@ -23,7 +23,10 @@ export function isValidHexColor(color: string): boolean {
   return HEX_COLOR_REGEX.test(color.trim());
 }
 
-export function isValidWebsiteUrl(rawUrl: string, requireHttps = true): { valid: boolean; normalized?: string; error?: string } {
+export function isValidWebsiteUrl(
+  rawUrl: string,
+  requireHttps = true
+): { valid: boolean; normalized?: string; error?: string } {
   const trimmed = rawUrl.trim();
   if (!trimmed) {
     return { valid: false, error: 'Website URL is required.' };
@@ -50,17 +53,20 @@ export function isPrivateOrReservedIp(ip: string): boolean {
   const normalized = ip.trim().toLowerCase();
   if (!normalized) return true;
 
-  // IPv4-mapped IPv6
   if (normalized.startsWith('::ffff:')) {
     return isPrivateOrReservedIp(normalized.slice(7));
   }
 
-  // IPv6 checks
   if (normalized.includes(':')) {
     if (normalized === '::1' || normalized === '::') return true;
-    if (normalized.startsWith('fc') || normalized.startsWith('fd')) return true; // ULA fc00::/7
-    if (normalized.startsWith('fe8') || normalized.startsWith('fe9') || normalized.startsWith('fea') || normalized.startsWith('feb')) {
-      return true; // Link-local fe80::/10
+    if (normalized.startsWith('fc') || normalized.startsWith('fd')) return true;
+    if (
+      normalized.startsWith('fe8') ||
+      normalized.startsWith('fe9') ||
+      normalized.startsWith('fea') ||
+      normalized.startsWith('feb')
+    ) {
+      return true;
     }
     return false;
   }
@@ -71,30 +77,27 @@ export function isPrivateOrReservedIp(ip: string): boolean {
   if (nums.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) return true;
 
   const [a, b] = nums;
-  if (a === 0) return true; // 0.0.0.0/8
-  if (a === 10) return true; // 10.0.0.0/8
-  if (a === 127) return true; // Loopback 127.0.0.0/8
-  if (a === 169 && b === 254) return true; // Link-local / cloud metadata 169.254.0.0/16
-  if (a === 172 && b >= 16 && b <= 31) return true; // 172.16.0.0/12
-  if (a === 192 && b === 168) return true; // 192.168.0.0/16
-  if (a === 100 && b >= 64 && b <= 127) return true; // CGNAT 100.64.0.0/10
-  if (a >= 224) return true; // Multicast & reserved
+  if (a === 0) return true;
+  if (a === 10) return true;
+  if (a === 127) return true;
+  if (a === 169 && b === 254) return true;
+  if (a === 172 && b >= 16 && b <= 31) return true;
+  if (a === 192 && b === 168) return true;
+  if (a === 100 && b >= 64 && b <= 127) return true;
+  if (a >= 224) return true;
   return false;
 }
 
 export function isBlockedHostname(hostname: string): boolean {
   const host = hostname.trim().toLowerCase();
   if (!host) return true;
-  if (
+  return (
     host === 'localhost' ||
     host.endsWith('.localhost') ||
     host.endsWith('.local') ||
     host.endsWith('.internal') ||
     host === 'metadata.google.internal'
-  ) {
-    return true;
-  }
-  return false;
+  );
 }
 
 export function derivePackageNameFromUrl(rawUrl: string): string {
@@ -128,20 +131,61 @@ export function isSafeHttpUrl(url: string | null | undefined): boolean {
   }
 }
 
-export function canUsePermission(planId: string, permissionKey: PermissionKey): boolean {
-  const def = PERMISSION_CATALOG.find((p) => p.id === permissionKey);
-  if (!def) return false;
-  const userRank = PLAN_RANK[planId] ?? 0;
-  const requiredRank = PLAN_RANK[def.minPlan] ?? 0;
-  return userRank >= requiredRank;
+export function isAnyAdminRole(role: UserRole | null | undefined): role is AdminRoleType {
+  return role === 'super_admin' || role === 'admin' || role === 'support_admin';
 }
 
-export function evaluateQuota(options: {
-  plan: PlanRecord;
+export function canPerformAdminAction(
+  role: UserRole | null | undefined,
+  action:
+    | 'view_admin'
+    | 'view_users'
+    | 'manage_users'
+    | 'delete_users'
+    | 'manage_apps'
+    | 'manage_builds'
+    | 'manage_inquiries'
+    | 'add_notes'
+    | 'manage_settings'
+    | 'manage_roles'
+    | 'view_audit'
+): boolean {
+  if (!isAnyAdminRole(role)) return false;
+  switch (action) {
+    case 'view_admin':
+    case 'view_users':
+    case 'manage_inquiries':
+    case 'add_notes':
+    case 'view_audit':
+      return true;
+    case 'manage_users':
+    case 'delete_users':
+    case 'manage_apps':
+    case 'manage_builds':
+    case 'manage_settings':
+      return role === 'admin' || role === 'super_admin';
+    case 'manage_roles':
+      return role === 'super_admin';
+    default:
+      return false;
+  }
+}
+
+export function formatRoleLabel(role: UserRole): string {
+  if (role === 'super_admin') return 'Super Admin';
+  if (role === 'admin') return 'Admin';
+  if (role === 'support_admin') return 'Support Admin';
+  return 'User';
+}
+
+export function evaluateAdminLimits(options: {
+  globalMaxApps: number;
+  globalMaxBuildsPerMonth: number;
   currentAppCount: number;
   buildsUsedThisMonth: number;
   customMaxApps?: number | null;
   customMaxBuildsPerMonth?: number | null;
+  role?: UserRole;
 }): {
   maxApps: number;
   maxBuilds: number;
@@ -150,8 +194,20 @@ export function evaluateQuota(options: {
   remainingApps: number;
   remainingBuilds: number;
 } {
-  const maxApps = options.customMaxApps ?? options.plan.maxApps;
-  const maxBuilds = options.customMaxBuildsPerMonth ?? options.plan.maxBuildsPerMonth;
+  if (isAnyAdminRole(options.role) && options.role !== 'support_admin') {
+    const maxApps = options.customMaxApps ?? 10000;
+    const maxBuilds = options.customMaxBuildsPerMonth ?? 100000;
+    return {
+      maxApps,
+      maxBuilds,
+      canCreateApp: true,
+      canTriggerBuild: true,
+      remainingApps: Math.max(0, maxApps - options.currentAppCount),
+      remainingBuilds: Math.max(0, maxBuilds - options.buildsUsedThisMonth),
+    };
+  }
+  const maxApps = options.customMaxApps ?? options.globalMaxApps;
+  const maxBuilds = options.customMaxBuildsPerMonth ?? options.globalMaxBuildsPerMonth;
   const remainingApps = Math.max(0, maxApps - options.currentAppCount);
   const remainingBuilds = Math.max(0, maxBuilds - options.buildsUsedThisMonth);
   return {
@@ -203,4 +259,12 @@ export function escapeXml(value: string): string {
     .replace(/>/g, '&gt;')
     .replace(/"/g, '&quot;')
     .replace(/'/g, '&apos;');
+}
+
+export function newClientId(prefix: string): string {
+  const random =
+    typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+      ? crypto.randomUUID().replace(/-/g, '').slice(0, 16)
+      : `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 10)}`;
+  return `${prefix}_${random}`;
 }

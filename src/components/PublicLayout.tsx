@@ -8,13 +8,13 @@ import { useAuth } from './AuthContext';
 const NAV_LINKS = [
   { to: '/features', label: 'Features' },
   { to: '/how-it-works', label: 'How It Works' },
-  { to: '/pricing', label: 'Pricing' },
+  { to: '/brand', label: 'Brand' },
   { to: '/docs', label: 'Docs' },
   { to: '/contact', label: 'Contact' },
 ];
 
 export const PublicLayout: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  const { user, publicConfig } = useAuth();
+  const { user, settings } = useAuth();
   const location = useLocation();
   const [mobileOpen, setMobileOpen] = useState(false);
 
@@ -23,12 +23,13 @@ export const PublicLayout: React.FC<{ children: React.ReactNode }> = ({ children
       {/* Strict 3-zone Top Bar Contract */}
       <header className="sticky top-0 z-40 bg-white/95 dark:bg-[#0B1117]/95 backdrop-blur border-b border-slate-200 dark:border-slate-800">
         <div className="max-w-7xl mx-auto h-16 px-4 sm:px-6 lg:px-8 flex items-center justify-between gap-8">
-          {/* Zone 1: Brand mark */}
-          <Link to="/" className="whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-emerald-600 rounded">
+          <Link
+            to="/"
+            className="whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-emerald-600 rounded"
+          >
             <ApqoraLogo variant="horizontal" size="md" />
           </Link>
 
-          {/* Zone 2: Concise single-line nav links */}
           <nav aria-label="Primary" className="hidden md:flex items-center gap-6">
             {NAV_LINKS.map((link) => {
               const active = location.pathname === link.to;
@@ -48,7 +49,6 @@ export const PublicLayout: React.FC<{ children: React.ReactNode }> = ({ children
             })}
           </nav>
 
-          {/* Zone 3: 1 primary action */}
           <div className="flex items-center gap-3 shrink-0">
             <Link
               to={user ? '/dashboard' : '/login'}
@@ -68,7 +68,6 @@ export const PublicLayout: React.FC<{ children: React.ReactNode }> = ({ children
           </div>
         </div>
 
-        {/* Mobile navigation drawer */}
         {mobileOpen && (
           <div className="md:hidden border-t border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0B1117] px-4 py-4 space-y-1">
             {NAV_LINKS.map((link) => (
@@ -103,9 +102,9 @@ export const PublicLayout: React.FC<{ children: React.ReactNode }> = ({ children
         )}
       </header>
 
-      {publicConfig?.settings.maintenanceMode && (
+      {settings.maintenanceMode && (
         <div className="bg-amber-50 dark:bg-amber-950/50 border-b border-amber-200 dark:border-amber-800 px-4 py-2.5 text-center text-sm text-amber-900 dark:text-amber-200">
-          {publicConfig.settings.maintenanceMessage}
+          {settings.maintenanceMessage}
         </div>
       )}
 
@@ -117,10 +116,14 @@ export const PublicLayout: React.FC<{ children: React.ReactNode }> = ({ children
             <div className="md:col-span-2 space-y-4">
               <ApqoraLogo variant="horizontal" size="md" showTagline />
               <p className="text-sm text-slate-600 dark:text-slate-400 max-w-md leading-relaxed">
-                Website-to-Android application builder with real Kotlin and Gradle project generation, origin-restricted native WebView security, permanent download links, and QR distribution.
+                Website-to-Android application platform with real Kotlin and Gradle project generation, origin-restricted native WebView security, permanent download links, and QR distribution.
               </p>
               <p className="text-sm font-medium text-slate-800 dark:text-slate-200">
-                APQORA is a product of <span className="text-emerald-700 dark:text-emerald-400 font-semibold">HackifyPro</span>.
+                APQORA is a product of{' '}
+                <span className="text-emerald-700 dark:text-emerald-400 font-semibold">
+                  {settings.companyName}
+                </span>
+                .
               </p>
             </div>
             <div>
@@ -130,7 +133,6 @@ export const PublicLayout: React.FC<{ children: React.ReactNode }> = ({ children
               <ul className="space-y-2 text-sm text-slate-600 dark:text-slate-400">
                 <li><Link to="/features" className="hover:text-slate-900 dark:hover:text-white">Features</Link></li>
                 <li><Link to="/how-it-works" className="hover:text-slate-900 dark:hover:text-white">How It Works</Link></li>
-                <li><Link to="/pricing" className="hover:text-slate-900 dark:hover:text-white">Pricing</Link></li>
                 <li><Link to="/brand" className="hover:text-slate-900 dark:hover:text-white">Brand Identity</Link></li>
                 <li><Link to="/docs" className="hover:text-slate-900 dark:hover:text-white">Documentation</Link></li>
               </ul>
@@ -151,7 +153,7 @@ export const PublicLayout: React.FC<{ children: React.ReactNode }> = ({ children
 
           <div className="mt-10 pt-6 border-t border-slate-200 dark:border-slate-800 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
             <p className="text-xs text-slate-500 dark:text-slate-400">
-              © {new Date().getFullYear()} HackifyPro · APQORA. All rights reserved.
+              © {new Date().getFullYear()} {settings.companyName} · {settings.platformName}. All rights reserved.
             </p>
             <ThemeSwitcher />
           </div>

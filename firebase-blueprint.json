@@ -1,0 +1,253 @@
+{
+  "entities": {
+    "User": {
+      "title": "User Profile",
+      "description": "Authenticated APQORA user profile with account status, usage counts, and admin-managed limits.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "fullName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "email": { "type": "string", "format": "email", "maxLength": 150 },
+        "avatarUrl": { "type": "string", "maxLength": 200000 },
+        "role": { "type": "string", "enum": ["user", "support_admin", "admin", "super_admin"] },
+        "status": { "type": "string", "enum": ["active", "suspended", "pending_deletion"] },
+        "emailVerified": { "type": "boolean" },
+        "providerIds": { "type": "array" },
+        "customMaxApps": { "type": "integer" },
+        "customMaxBuildsPerMonth": { "type": "integer" },
+        "buildsUsedThisMonth": { "type": "integer" },
+        "totalApps": { "type": "integer" },
+        "totalDownloads": { "type": "integer" },
+        "deletionRequestedAt": { "type": "string", "format": "date-time" },
+        "lastLoginAt": { "type": "string", "format": "date-time" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "fullName", "email", "role", "status", "emailVerified", "buildsUsedThisMonth", "createdAt", "updatedAt"]
+    },
+    "AdminRole": {
+      "title": "Admin Role Assignment",
+      "description": "Trusted server/RBAC document controlling administrator privileges.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "format": "email", "maxLength": 150 },
+        "role": { "type": "string", "enum": ["support_admin", "admin", "super_admin"] },
+        "assignedBy": { "type": "string", "maxLength": 128 },
+        "assignedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "role", "assignedBy", "assignedAt"]
+    },
+    "AdminNote": {
+      "title": "Internal Admin Note",
+      "description": "Internal administrator notes attached to a user account.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "authorId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "authorEmail": { "type": "string", "format": "email", "maxLength": 150 },
+        "content": { "type": "string", "minLength": 1, "maxLength": 2000 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "userId", "authorId", "authorEmail", "content", "createdAt", "updatedAt"]
+    },
+    "Application": {
+      "title": "Android Application",
+      "description": "Website-to-Android application configuration owned by a single user.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerEmail": { "type": "string", "format": "email", "maxLength": 150 },
+        "appName": { "type": "string", "minLength": 2, "maxLength": 60 },
+        "packageName": { "type": "string", "minLength": 5, "maxLength": 150, "pattern": "^[a-z][a-z0-9_]*(\\.[a-z][a-z0-9_]*){2,}$" },
+        "websiteUrl": { "type": "string", "minLength": 4, "maxLength": 500 },
+        "config": { "type": "object" },
+        "latestAnalysis": { "type": "object" },
+        "status": { "type": "string", "enum": ["active", "disabled"] },
+        "disableReason": { "type": "string", "maxLength": 300 },
+        "lastBuildId": { "type": "string", "maxLength": 128 },
+        "lastBuildStatus": { "type": "string", "maxLength": 40 },
+        "totalBuilds": { "type": "integer" },
+        "totalDownloads": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "userId", "ownerEmail", "appName", "packageName", "websiteUrl", "config", "status", "totalBuilds", "totalDownloads", "createdAt", "updatedAt"]
+    },
+    "Build": {
+      "title": "Build Artifact Record",
+      "description": "APK or Kotlin/Gradle project build history entry with one permanent download link.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "appId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "appName": { "type": "string", "minLength": 2, "maxLength": 60 },
+        "packageName": { "type": "string", "minLength": 5, "maxLength": 150 },
+        "versionName": { "type": "string", "minLength": 1, "maxLength": 32 },
+        "versionCode": { "type": "integer" },
+        "websiteUrl": { "type": "string", "maxLength": 500 },
+        "permissions": { "type": "array" },
+        "status": { "type": "string", "enum": ["pending", "queued", "initializing", "building", "signing", "validating", "completed", "awaiting_worker", "failed", "cancelled"] },
+        "artifactType": { "type": "string", "enum": ["signed_apk", "gradle_project_zip"] },
+        "artifactFilename": { "type": "string", "maxLength": 200 },
+        "artifactSizeBytes": { "type": "integer" },
+        "sha256Checksum": { "type": "string", "maxLength": 128 },
+        "downloadToken": { "type": "string", "maxLength": 100 },
+        "downloadUrl": { "type": "string", "maxLength": 500 },
+        "downloadCount": { "type": "integer" },
+        "lastDownloadedAt": { "type": "string", "format": "date-time" },
+        "workerMode": { "type": "string", "enum": ["android_sdk_worker", "source_generator_only"] },
+        "logs": { "type": "array" },
+        "errorMessage": { "type": "string", "maxLength": 1000 },
+        "startedAt": { "type": "string", "format": "date-time" },
+        "completedAt": { "type": "string", "format": "date-time" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "appId", "userId", "appName", "packageName", "versionName", "versionCode", "websiteUrl", "permissions", "status", "downloadCount", "workerMode", "logs", "startedAt", "createdAt"]
+    },
+    "DownloadEvent": {
+      "title": "Download Activity Event",
+      "description": "Record of a download against a permanent build link.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "buildId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "appId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "appName": { "type": "string", "maxLength": 60 },
+        "versionName": { "type": "string", "maxLength": 32 },
+        "token": { "type": "string", "maxLength": 100 },
+        "downloadedAt": { "type": "string", "format": "date-time" },
+        "userAgent": { "type": "string", "maxLength": 240 }
+      },
+      "required": ["id", "buildId", "appId", "userId", "token", "downloadedAt", "userAgent"]
+    },
+    "Notification": {
+      "title": "User Notification",
+      "description": "In-app notification belonging to a specific user.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "title": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "message": { "type": "string", "minLength": 1, "maxLength": 600 },
+        "type": { "type": "string", "enum": ["build", "account", "system", "support"] },
+        "read": { "type": "boolean" },
+        "link": { "type": "string", "maxLength": 200 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "userId", "title", "message", "type", "read", "createdAt"]
+    },
+    "Inquiry": {
+      "title": "Support & Contact Inquiry",
+      "description": "Public contact or logged-in support ticket reviewed by administrators.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userId": { "type": "string", "maxLength": 128 },
+        "fullName": { "type": "string", "minLength": 2, "maxLength": 100 },
+        "email": { "type": "string", "format": "email", "maxLength": 150 },
+        "company": { "type": "string", "maxLength": 120 },
+        "topic": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "message": { "type": "string", "minLength": 10, "maxLength": 2000 },
+        "status": { "type": "string", "enum": ["open", "in_progress", "resolved"] },
+        "resolved": { "type": "boolean" },
+        "adminReply": { "type": "string", "maxLength": 2000 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "fullName", "email", "topic", "message", "status", "resolved", "createdAt", "updatedAt"]
+    },
+    "AuditLog": {
+      "title": "Administrator Audit Log",
+      "description": "Immutable log of sensitive administrative actions.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "actorId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "actorEmail": { "type": "string", "format": "email", "maxLength": 150 },
+        "actorRole": { "type": "string", "enum": ["support_admin", "admin", "super_admin"] },
+        "action": { "type": "string", "minLength": 2, "maxLength": 100 },
+        "targetType": { "type": "string", "minLength": 2, "maxLength": 60 },
+        "targetId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "details": { "type": "string", "maxLength": 1000 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "actorId", "actorEmail", "actorRole", "action", "targetType", "targetId", "details", "createdAt"]
+    },
+    "PlatformSettings": {
+      "title": "Platform Settings",
+      "description": "Non-secret global configuration managed by APQORA administrators.",
+      "type": "object",
+      "properties": {
+        "platformName": { "type": "string", "minLength": 2, "maxLength": 40 },
+        "companyName": { "type": "string", "minLength": 2, "maxLength": 60 },
+        "tagline": { "type": "string", "minLength": 4, "maxLength": 140 },
+        "supportEmail": { "type": "string", "format": "email", "maxLength": 150 },
+        "maintenanceMode": { "type": "boolean" },
+        "maintenanceMessage": { "type": "string", "maxLength": 300 },
+        "allowNewRegistrations": { "type": "boolean" },
+        "requireHttpsUrls": { "type": "boolean" },
+        "maxUploadSizeMb": { "type": "integer" },
+        "globalMaxAppsPerUser": { "type": "integer" },
+        "globalMaxBuildsPerMonth": { "type": "integer" },
+        "googleOAuthEnabled": { "type": "boolean" },
+        "fcmEnabled": { "type": "boolean" },
+        "buildWorkerUrl": { "type": "string", "maxLength": 300 },
+        "storageBucketLabel": { "type": "string", "maxLength": 200 },
+        "sessionTimeoutMinutes": { "type": "integer" },
+        "auditLoggingEnabled": { "type": "boolean" },
+        "notificationsEnabled": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" },
+        "updatedBy": { "type": "string", "maxLength": 150 }
+      },
+      "required": ["platformName", "companyName", "tagline", "supportEmail", "maintenanceMode", "allowNewRegistrations", "requireHttpsUrls", "globalMaxAppsPerUser", "globalMaxBuildsPerMonth", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "User" },
+      "description": "Private user account profiles (strictly owner or admin readable)."
+    },
+    "/admins/{adminId}": {
+      "schema": { "$ref": "AdminRole" },
+      "description": "RBAC role documents granting support_admin, admin, or super_admin privileges."
+    },
+    "/adminNotes/{noteId}": {
+      "schema": { "$ref": "AdminNote" },
+      "description": "Internal administrator notes tied to user accounts."
+    },
+    "/applications/{appId}": {
+      "schema": { "$ref": "Application" },
+      "description": "User-owned Android WebView application configurations."
+    },
+    "/builds/{buildId}": {
+      "schema": { "$ref": "Build" },
+      "description": "APK/project build records with permanent download URLs and SHA-256 checksums."
+    },
+    "/downloadEvents/{eventId}": {
+      "schema": { "$ref": "DownloadEvent" },
+      "description": "Download tracking log linked to permanent build tokens."
+    },
+    "/notifications/{notifId}": {
+      "schema": { "$ref": "Notification" },
+      "description": "Per-user dashboard notifications."
+    },
+    "/inquiries/{inquiryId}": {
+      "schema": { "$ref": "Inquiry" },
+      "description": "Public contact and authenticated support inquiries."
+    },
+    "/auditLogs/{logId}": {
+      "schema": { "$ref": "AuditLog" },
+      "description": "Immutable trail of administrative operations."
+    },
+    "/platformSettings/{settingId}": {
+      "schema": { "$ref": "PlatformSettings" },
+      "description": "Publicly readable non-secret platform configuration editable only by admins."
+    }
+  }
+}

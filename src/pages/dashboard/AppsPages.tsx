@@ -1,242 +1,499 @@
-import React, { useEffect, useState } from 'react';
+import React, { useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
-import { PlusCircle, Trash2, Hammer } from 'lucide-react';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import {
+  PlusCircle,
+  Search,
+  Hammer,
+  Trash2,
+  Loader2,
+  ExternalLink,
+  AlertTriangle,
+  ArrowLeft,
+  Save,
+} from 'lucide-react';
 import { DashboardLayout } from '../../components/DashboardLayout';
 import { BuildStatusText } from '../../components/StatusText';
 import { useAuth } from '../../components/AuthContext';
-import type { ApplicationRecord, BuildRecord } from '../../lib/types';
-import { formatDate } from '../../lib/validation';
+import {
+  createNotification,
+  deleteApplication,
+  getApplication,
+  listAppBuilds,
+  listUserApps,
+  saveBuildRecord,
+  updateApplicationConfig,
+} from '../../lib/firestoreData';
+import type { AppConfig, BuildRecord } from '../../lib/types';
+import { formatDate, formatDateTime, isSafeHttpUrl } from '../../lib/validation';
 
 export const MyAppsPage: React.FC = () => {
-  const { apiFetch } = useAuth();
-  const [apps, setApps] = useState<ApplicationRecord[]>([]);
+  const { user } = useAuth();
   const [search, setSearch] = useState('');
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState('');
 
-  useEffect(() => {
-    apiFetch<{ apps: ApplicationRecord[] }>('/api/apps')
-      .then((res) => setApps(res.apps))
-      .catch((err) => setError(err instanceof Error ? err.message : 'Failed to load apps.'))
-      .finally(() => setLoading(false));
-  }, [apiFetch]);
+  const appsQuery = useQuery({
+    queryKey: ['apps', user?.uid],
+    queryFn: () => listUserApps(user!.uid),
+    enabled: !!user?.uid,
+  });
 
-  const filtered = apps.filter(
-    (a) =>
-      a.config.appName.toLowerCase().includes(search.toLowerCase()) ||
-      a.config.packageName.toLowerCase().includes(search.toLowerCase()) ||
-      a.config.websiteUrl.toLowerCase().includes(search.toLowerCase())
-  );
+  const filtered = (appsQuery.data ?? []).filter((app) => {
+    const q = search.trim().toLowerCase();
+    if (!q) return true;
+    return (
+      app.appName.toLowerCase().includes(q) ||
+      app.packageName.toLowerCase().includes(q) ||
+      app.websiteUrl.toLowerCase().includes(q)
+    );
+  });
 
   return (
     <DashboardLayout
       title="My Applications"
       breadcrumb="Dashboard / Applications"
       actions={
-        <Link to="/dashboard/create" className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white text-sm font-semibold whitespace-nowrap">
+        <Link
+          to="/dashboard/create"
+          className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white text-sm font-semibold whitespace-nowrap"
+        >
           <PlusCircle className="w-4 h-4" />
           <span>New App</span>
         </Link>
       }
     >
-      {error && <div className="mb-4 text-sm text-red-700 dark:text-red-400">{error}</div>}
-      <div className="mb-5">
-        <input
-          type="search"
-          aria-label="Search applications"
-          placeholder="Search by app name, package, or URL…"
-          value={search}
-          onChange={(e) => setSearch(e.target.value)}
-          className="w-full max-w-sm h-10 px-3.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#0F172A] text-sm"
-        />
-      </div>
-
-      {loading ? (
-        <div className="h-32 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0F172A] animate-pulse" />
-      ) : filtered.length === 0 ? (
-        <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0F172A] p-10 text-center space-y-3">
-          <p className="text-sm text-slate-600 dark:text-slate-400">
-            {apps.length === 0 ? 'You have not created any Android applications yet.' : 'No applications match your search.'}
-          </p>
-          {apps.length === 0 && (
-            <Link to="/dashboard/create" className="inline-flex items-center px-4 py-2 rounded-lg bg-emerald-700 text-white text-sm font-semibold">
-              Create your first app
-            </Link>
-          )}
+      <div className="space-y-5">
+        <div className="relative max-w-sm">
+          <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+          <input
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            placeholder="Search apps, package IDs, URLs…"
+            className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#0F172A] pl-9 pr-3 py-2 text-sm"
+          />
         </div>
-      ) : (
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-          {filtered.map((app) => (
-            <Link
-              key={app.id}
-              to={`/dashboard/apps/${app.id}`}
-              className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0F172A] p-5 hover:border-emerald-600/60 transition-colors block space-y-3"
-            >
-              <div className="flex items-start justify-between gap-3">
-                <div className="min-w-0">
-                  <h2 className="font-display font-bold text-base text-slate-900 dark:text-white truncate">
-                    {app.config.appName}
-                  </h2>
-                  <div className="text-xs font-mono text-slate-500 dark:text-slate-400 truncate">
-                    {app.config.packageName}
+
+        {appsQuery.isLoading ? (
+          <div className="py-12 flex justify-center text-slate-500">
+            <Loader2 className="w-5 h-5 animate-spin" />
+          </div>
+        ) : filtered.length === 0 ? (
+          <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0F172A] p-12 text-center space-y-3">
+            <p className="text-sm text-slate-600 dark:text-slate-400">
+              {search ? 'No applications match your search.' : 'No applications created yet.'}
+            </p>
+            {!search && (
+              <Link
+                to="/dashboard/create"
+                className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-semibold"
+              >
+                <PlusCircle className="w-3.5 h-3.5" />
+                <span>Create Your First App</span>
+              </Link>
+            )}
+          </div>
+        ) : (
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            {filtered.map((app) => (
+              <Link
+                key={app.id}
+                to={`/dashboard/apps/${app.id}`}
+                className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0F172A] p-5 hover:border-emerald-500/50 transition-colors space-y-4"
+              >
+                <div className="flex items-start gap-3.5">
+                  {app.config.iconDataUrl ? (
+                    <img
+                      src={app.config.iconDataUrl}
+                      alt=""
+                      className="w-11 h-11 rounded-xl object-cover border border-slate-200 dark:border-slate-700 shrink-0"
+                    />
+                  ) : (
+                    <div
+                      className="w-11 h-11 rounded-xl flex items-center justify-center text-white text-sm font-bold shrink-0"
+                      style={{ backgroundColor: app.config.splashBgColor || '#0F172A' }}
+                    >
+                      {app.appName.slice(0, 2).toUpperCase()}
+                    </div>
+                  )}
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center justify-between gap-2">
+                      <h2 className="text-sm font-display font-bold text-slate-900 dark:text-white truncate">
+                        {app.appName}
+                      </h2>
+                      <span
+                        className={`text-[11px] font-semibold ${
+                          app.status === 'active'
+                            ? 'text-emerald-700 dark:text-emerald-400'
+                            : 'text-red-700 dark:text-red-400'
+                        }`}
+                      >
+                        {app.status === 'active' ? 'Active' : 'Disabled'}
+                      </span>
+                    </div>
+                    <div className="font-mono text-xs text-slate-500 dark:text-slate-400 truncate">
+                      {app.packageName}
+                    </div>
+                    <div className="text-xs text-slate-500 dark:text-slate-400 truncate mt-0.5">
+                      {app.websiteUrl}
+                    </div>
                   </div>
                 </div>
-                <span className="text-xs font-mono tabular-nums text-slate-500 dark:text-slate-400 shrink-0">
-                  v{app.config.versionName}
-                </span>
-              </div>
-              <div className="text-xs text-slate-600 dark:text-slate-400 truncate">{app.config.websiteUrl}</div>
-              <div className="pt-3 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between gap-2 text-xs">
-                <BuildStatusText status={app.lastBuildStatus} />
-                <span className="text-slate-500 dark:text-slate-400 tabular-nums">
-                  {app.totalDownloads} downloads · {formatDate(app.createdAt)}
-                </span>
-              </div>
-            </Link>
-          ))}
-        </div>
-      )}
+
+                <div className="pt-3 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between gap-2 text-xs text-slate-500 dark:text-slate-400">
+                  <BuildStatusText status={app.lastBuildStatus} />
+                  <span className="tabular-nums">
+                    {app.totalBuilds} builds · {app.totalDownloads} downloads · {formatDate(app.createdAt)}
+                  </span>
+                </div>
+              </Link>
+            ))}
+          </div>
+        )}
+      </div>
     </DashboardLayout>
   );
 };
 
 export const AppDetailsPage: React.FC = () => {
-  const { id } = useParams();
+  const { id } = useParams<{ id: string }>();
+  const { user, settings, refreshProfile } = useAuth();
   const navigate = useNavigate();
-  const { apiFetch, refreshMe } = useAuth();
-  const [appRec, setAppRec] = useState<ApplicationRecord | null>(null);
-  const [builds, setBuilds] = useState<BuildRecord[]>([]);
-  const [error, setError] = useState('');
-  const [busy, setBusy] = useState(false);
+  const queryClient = useQueryClient();
 
-  const load = () => {
-    if (!id) return;
-    apiFetch<{ app: ApplicationRecord; builds: BuildRecord[] }>(`/api/apps/${id}`)
-      .then((res) => {
-        setAppRec(res.app);
-        setBuilds(res.builds);
-      })
-      .catch((err) => setError(err instanceof Error ? err.message : 'Failed to load application.'));
+  const [rebuilding, setRebuilding] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [confirmDelete, setConfirmDelete] = useState(false);
+  const [feedback, setFeedback] = useState('');
+  const [errorMsg, setErrorMsg] = useState('');
+  const [draftName, setDraftName] = useState('');
+  const [draftVersion, setDraftVersion] = useState('');
+  const [draftOffline, setDraftOffline] = useState('');
+
+  const appQuery = useQuery({
+    queryKey: ['app', id],
+    queryFn: async () => {
+      const a = await getApplication(id!);
+      if (a) {
+        setDraftName(a.config.appName);
+        setDraftVersion(a.config.versionName);
+        setDraftOffline(a.config.offlineMessage);
+      }
+      return a;
+    },
+    enabled: !!id,
+  });
+
+  const buildsQuery = useQuery({
+    queryKey: ['app-builds', id, user?.uid],
+    queryFn: () => listAppBuilds(id!, user!.uid),
+    enabled: !!id && !!user?.uid,
+  });
+
+  const app = appQuery.data;
+  const builds = buildsQuery.data ?? [];
+
+  const handleSave = async () => {
+    if (!app) return;
+    setSaving(true);
+    setFeedback('');
+    setErrorMsg('');
+    try {
+      const nextConfig: AppConfig = {
+        ...app.config,
+        appName: draftName.trim() || app.config.appName,
+        versionName: draftVersion.trim() || app.config.versionName,
+        offlineMessage: draftOffline.trim(),
+      };
+      await updateApplicationConfig(app.id, nextConfig);
+      await queryClient.invalidateQueries({ queryKey: ['app', app.id] });
+      await queryClient.invalidateQueries({ queryKey: ['apps', user?.uid] });
+      setFeedback('Configuration updated.');
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Failed to save changes.');
+    } finally {
+      setSaving(false);
+    }
   };
 
-  useEffect(() => {
-    load();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [id]);
-
   const handleRebuild = async () => {
-    if (!appRec) return;
-    setBusy(true);
-    setError('');
+    if (!app || !user) return;
+    if (app.status === 'disabled') {
+      setErrorMsg('This application has been disabled by an administrator.');
+      return;
+    }
+    setRebuilding(true);
+    setErrorMsg('');
     try {
-      const nextCode = appRec.config.versionCode + 1;
-      await apiFetch(`/api/apps/${appRec.id}`, {
-        method: 'PATCH',
-        body: JSON.stringify({ config: { ...appRec.config, versionCode: nextCode } }),
+      const nextConfig: AppConfig = {
+        ...app.config,
+        appName: draftName.trim() || app.config.appName,
+        versionName: draftVersion.trim() || app.config.versionName,
+        versionCode: app.config.versionCode + 1,
+        offlineMessage: draftOffline.trim(),
+      };
+      await updateApplicationConfig(app.id, nextConfig);
+
+      const { auth } = await import('../../lib/firebase');
+      const idToken = await auth.currentUser?.getIdToken();
+      const response = await fetch('/api/build', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(idToken ? { Authorization: `Bearer ${idToken}` } : {}),
+        },
+        body: JSON.stringify({
+          appId: app.id,
+          config: nextConfig,
+          requireHttps: settings.requireHttpsUrls,
+        }),
       });
-      const res = await apiFetch<{ build: BuildRecord }>(`/api/apps/${appRec.id}/build`, { method: 'POST' });
-      await refreshMe();
+      const res = (await response.json().catch(() => ({}))) as {
+        build?: BuildRecord;
+        error?: string;
+      };
+      if (!res.build) throw new Error(res.error || 'Build request failed.');
+      await saveBuildRecord(res.build);
+      await createNotification({
+        userId: user.uid,
+        title:
+          res.build.status === 'completed'
+            ? `Signed APK ready for ${nextConfig.appName}`
+            : `Build failed for ${nextConfig.appName}`,
+        message:
+          res.build.status === 'completed'
+            ? `Version ${nextConfig.versionName} (code ${nextConfig.versionCode}) APK ready to download.`
+            : res.build.errorMessage || 'Android build worker unavailable.',
+        type: 'build',
+        link: `/dashboard/builds/${res.build.id}`,
+      }).catch(() => {});
+      await refreshProfile();
+      await queryClient.invalidateQueries({ queryKey: ['app', app.id] });
+      await queryClient.invalidateQueries({ queryKey: ['app-builds', app.id, user.uid] });
+      await queryClient.invalidateQueries({ queryKey: ['builds', user.uid] });
       navigate(`/dashboard/builds/${res.build.id}`);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to trigger build.');
+      setErrorMsg(err instanceof Error ? err.message : 'Rebuild failed.');
     } finally {
-      setBusy(false);
+      setRebuilding(false);
     }
   };
 
   const handleDelete = async () => {
-    if (!appRec) return;
-    setBusy(true);
+    if (!app || !user) return;
     try {
-      await apiFetch(`/api/apps/${appRec.id}`, { method: 'DELETE' });
-      await refreshMe();
-      navigate('/dashboard/apps');
+      await deleteApplication(app.id, user.uid);
+      await refreshProfile();
+      await queryClient.invalidateQueries({ queryKey: ['apps', user.uid] });
+      navigate('/dashboard/apps', { replace: true });
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Delete failed.');
-      setBusy(false);
+      setErrorMsg(err instanceof Error ? err.message : 'Delete failed.');
     }
   };
 
+  if (appQuery.isLoading) {
+    return (
+      <DashboardLayout title="Application Details">
+        <div className="py-12 flex justify-center text-slate-500">
+          <Loader2 className="w-5 h-5 animate-spin" />
+        </div>
+      </DashboardLayout>
+    );
+  }
+
+  if (!app) {
+    return (
+      <DashboardLayout title="Application Not Found">
+        <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0F172A] p-8 text-center space-y-3">
+          <p className="text-sm text-slate-600 dark:text-slate-400">
+            This application could not be found or you do not have access to it.
+          </p>
+          <Link to="/dashboard/apps" className="text-sm font-semibold text-emerald-700 hover:underline">
+            Back to My Applications
+          </Link>
+        </div>
+      </DashboardLayout>
+    );
+  }
+
   return (
     <DashboardLayout
-      title={appRec?.config.appName || 'Application Details'}
-      breadcrumb="Dashboard / Applications / Details"
+      title={app.appName}
+      breadcrumb="Dashboard / Applications"
       actions={
-        appRec && (
-          <div className="flex items-center gap-2">
-            <button
-              type="button"
-              disabled={busy}
-              onClick={handleRebuild}
-              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white text-sm font-semibold cursor-pointer disabled:opacity-60 whitespace-nowrap"
-            >
-              <Hammer className="w-4 h-4" />
-              <span>{busy ? 'Building…' : 'Build New Version'}</span>
-            </button>
-            <button
-              type="button"
-              disabled={busy}
-              onClick={handleDelete}
-              aria-label="Delete application"
-              className="inline-flex items-center justify-center p-2 rounded-lg border border-red-200 dark:border-red-900 text-red-700 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40 cursor-pointer"
-            >
-              <Trash2 className="w-4 h-4" />
-            </button>
-          </div>
-        )
+        <button
+          type="button"
+          disabled={rebuilding || app.status === 'disabled'}
+          onClick={handleRebuild}
+          className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-emerald-700 hover:bg-emerald-800 disabled:opacity-50 text-white text-sm font-semibold cursor-pointer"
+        >
+          {rebuilding ? <Loader2 className="w-4 h-4 animate-spin" /> : <Hammer className="w-4 h-4" />}
+          <span>Rebuild v{app.config.versionCode + 1}</span>
+        </button>
       }
     >
-      {error && <div className="mb-4 text-sm text-red-700 dark:text-red-400">{error}</div>}
-      {appRec && (
-        <div className="space-y-6">
-          <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0F172A] p-6">
-            <dl className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4 text-sm">
-              <div><dt className="text-xs text-slate-500">Package Name</dt><dd className="font-mono text-xs mt-0.5">{appRec.config.packageName}</dd></div>
-              <div><dt className="text-xs text-slate-500">Version</dt><dd className="font-mono text-xs mt-0.5">{appRec.config.versionName} (code {appRec.config.versionCode})</dd></div>
-              <div><dt className="text-xs text-slate-500">Status</dt><dd className="mt-0.5"><BuildStatusText status={appRec.lastBuildStatus} /></dd></div>
-              <div className="sm:col-span-2"><dt className="text-xs text-slate-500">Website URL</dt><dd className="font-mono text-xs mt-0.5 break-all">{appRec.config.websiteUrl}</dd></div>
-              <div><dt className="text-xs text-slate-500">Downloads</dt><dd className="font-mono text-xs mt-0.5 tabular-nums">{appRec.totalDownloads}</dd></div>
-              <div className="sm:col-span-3"><dt className="text-xs text-slate-500">Enabled Permissions</dt><dd className="font-mono text-xs mt-0.5">{appRec.config.permissions.join(', ')}</dd></div>
-            </dl>
+      <div className="space-y-6">
+        <Link
+          to="/dashboard/apps"
+          className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white"
+        >
+          <ArrowLeft className="w-3.5 h-3.5" />
+          <span>All Applications</span>
+        </Link>
+
+        {app.status === 'disabled' && (
+          <div className="rounded-lg border border-red-200 dark:border-red-900 bg-red-50 dark:bg-red-950/30 p-4 flex items-start gap-2.5 text-sm text-red-800 dark:text-red-300">
+            <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+            <span>
+              This application was disabled by an administrator.
+              {app.disableReason ? ` Reason: ${app.disableReason}` : ''}
+            </span>
+          </div>
+        )}
+
+        {feedback && (
+          <div className="rounded-lg border border-emerald-200 dark:border-emerald-900 bg-emerald-50 dark:bg-emerald-950/30 px-4 py-3 text-xs text-emerald-800 dark:text-emerald-300">
+            {feedback}
+          </div>
+        )}
+        {errorMsg && (
+          <div className="rounded-lg border border-red-200 dark:border-red-900 bg-red-50 dark:bg-red-950/30 px-4 py-3 text-xs text-red-800 dark:text-red-300">
+            {errorMsg}
+          </div>
+        )}
+
+        {/* Quick Configuration */}
+        <section className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0F172A] p-6 space-y-5">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h2 className="text-sm font-display font-bold text-slate-900 dark:text-white">
+                Configuration
+              </h2>
+              <p className="font-mono text-xs text-slate-500 mt-0.5">{app.packageName}</p>
+            </div>
+            {isSafeHttpUrl(app.websiteUrl) && (
+              <a
+                href={app.websiteUrl}
+                target="_blank"
+                rel="noreferrer"
+                className="inline-flex items-center gap-1 text-xs font-semibold text-emerald-700 dark:text-emerald-400 hover:underline"
+              >
+                <span>{app.websiteUrl}</span>
+                <ExternalLink className="w-3.5 h-3.5" />
+              </a>
+            )}
           </div>
 
-          <section className="space-y-3">
-            <h2 className="text-base font-display font-bold">Build History</h2>
-            {builds.length === 0 ? (
-              <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0F172A] p-6 text-sm text-slate-500">
-                No builds created for this app yet.
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                Application Name
+              </label>
+              <input
+                value={draftName}
+                onChange={(e) => setDraftName(e.target.value)}
+                className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#0B1117] px-3.5 py-2 text-sm"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                Version Name (code: {app.config.versionCode})
+              </label>
+              <input
+                value={draftVersion}
+                onChange={(e) => setDraftVersion(e.target.value)}
+                className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#0B1117] px-3.5 py-2 text-sm font-mono"
+              />
+            </div>
+            <div className="sm:col-span-2">
+              <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                Offline Fallback Message
+              </label>
+              <input
+                value={draftOffline}
+                onChange={(e) => setDraftOffline(e.target.value)}
+                className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#0B1117] px-3.5 py-2 text-sm"
+              />
+            </div>
+          </div>
+
+          <div className="text-xs text-slate-600 dark:text-slate-400">
+            <span className="font-semibold text-slate-800 dark:text-slate-200">Permissions:</span>{' '}
+            {app.config.permissions.join(', ')}
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-slate-100 dark:border-slate-800">
+            <button
+              type="button"
+              disabled={saving}
+              onClick={handleSave}
+              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg border border-slate-300 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 text-xs font-semibold cursor-pointer"
+            >
+              {saving ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Save className="w-3.5 h-3.5" />}
+              <span>Save Changes</span>
+            </button>
+
+            {confirmDelete ? (
+              <div className="flex items-center gap-2 text-xs">
+                <span className="text-red-700 dark:text-red-400 font-medium">Delete permanently?</span>
+                <button
+                  type="button"
+                  onClick={handleDelete}
+                  className="px-3 py-1.5 rounded-md bg-red-700 hover:bg-red-800 text-white font-semibold cursor-pointer"
+                >
+                  Confirm Delete
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setConfirmDelete(false)}
+                  className="px-3 py-1.5 rounded-md border border-slate-300 dark:border-slate-700 cursor-pointer"
+                >
+                  Cancel
+                </button>
               </div>
             ) : (
-              <div className="overflow-x-auto rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0F172A]">
-                <table className="w-full text-left text-sm">
-                  <thead>
-                    <tr className="border-b border-slate-200 dark:border-slate-800 text-xs text-slate-500">
-                      <th className="py-3 px-4 font-semibold">Build ID</th>
-                      <th className="py-3 px-4 font-semibold">Version</th>
-                      <th className="py-3 px-4 font-semibold">Status</th>
-                      <th className="py-3 px-4 font-semibold text-right">Downloads</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-100 dark:divide-slate-800/70">
-                    {builds.map((b) => (
-                      <tr key={b.id}>
-                        <td className="py-3 px-4">
-                          <Link to={`/dashboard/builds/${b.id}`} className="font-mono text-xs text-emerald-700 dark:text-emerald-400 hover:underline">
-                            {b.id}
-                          </Link>
-                        </td>
-                        <td className="py-3 px-4 font-mono text-xs tabular-nums">{b.versionName} ({b.versionCode})</td>
-                        <td className="py-3 px-4"><BuildStatusText status={b.status} /></td>
-                        <td className="py-3 px-4 text-right font-mono text-xs tabular-nums">{b.downloadCount}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
+              <button
+                type="button"
+                onClick={() => setConfirmDelete(true)}
+                className="inline-flex items-center gap-1.5 text-xs font-semibold text-red-700 dark:text-red-400 hover:underline cursor-pointer"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                <span>Delete App</span>
+              </button>
             )}
-          </section>
-        </div>
-      )}
+          </div>
+        </section>
+
+        {/* Build History for App */}
+        <section className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0F172A] overflow-hidden">
+          <div className="px-6 py-4 border-b border-slate-200 dark:border-slate-800">
+            <h2 className="text-sm font-display font-bold text-slate-900 dark:text-white">
+              Build History ({builds.length})
+            </h2>
+          </div>
+          {builds.length === 0 ? (
+            <div className="p-8 text-center text-sm text-slate-500">No builds yet.</div>
+          ) : (
+            <div className="divide-y divide-slate-100 dark:divide-slate-800">
+              {builds.map((b) => (
+                <Link
+                  key={b.id}
+                  to={`/dashboard/builds/${b.id}`}
+                  className="px-6 py-3.5 flex items-center justify-between gap-4 hover:bg-slate-50 dark:hover:bg-slate-800/40"
+                >
+                  <div>
+                    <div className="text-sm font-semibold text-slate-900 dark:text-white">
+                      v{b.versionName} <span className="font-mono text-xs text-slate-500">({b.versionCode})</span>
+                    </div>
+                    <div className="text-xs text-slate-500 tabular-nums">
+                      {formatDateTime(b.createdAt)} · {b.downloadCount} downloads
+                    </div>
+                  </div>
+                  <BuildStatusText status={b.status} />
+                </Link>
+              ))}
+            </div>
+          )}
+        </section>
+      </div>
     </DashboardLayout>
   );
 };

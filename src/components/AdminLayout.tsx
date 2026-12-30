@@ -7,9 +7,8 @@ import {
   Hammer,
   Server,
   Download,
-  CreditCard,
-  Receipt,
   Mail,
+  ShieldCheck,
   Settings,
   FileText,
   ArrowLeft,
@@ -20,18 +19,27 @@ import {
 import { ApqoraLogo } from './ApqoraLogo';
 import { ThemeSwitcher } from './ThemeSwitcher';
 import { useAuth } from './AuthContext';
+import { canPerformAdminAction, formatRoleLabel } from '../lib/validation';
 
-const ADMIN_ITEMS = [
+interface NavItem {
+  to: string;
+  label: string;
+  Icon: React.FC<{ className?: string }>;
+  exact?: boolean;
+  superAdminOnly?: boolean;
+  hideForSupport?: boolean;
+}
+
+const ADMIN_ITEMS: NavItem[] = [
   { to: '/admin', label: 'Overview', Icon: LayoutDashboard, exact: true },
   { to: '/admin/users', label: 'Users', Icon: Users },
   { to: '/admin/apps', label: 'Applications', Icon: Smartphone },
   { to: '/admin/builds', label: 'Builds & Queue', Icon: Hammer },
-  { to: '/admin/workers', label: 'Workers & Integrations', Icon: Server },
+  { to: '/admin/workers', label: 'Workers & Health', Icon: Server },
   { to: '/admin/downloads', label: 'Downloads', Icon: Download },
-  { to: '/admin/plans', label: 'Plans & Pricing', Icon: CreditCard },
-  { to: '/admin/payments', label: 'Payments', Icon: Receipt },
-  { to: '/admin/inquiries', label: 'Contact Inquiries', Icon: Mail },
-  { to: '/admin/settings', label: 'Platform Settings', Icon: Settings },
+  { to: '/admin/inquiries', label: 'Support Inquiries', Icon: Mail },
+  { to: '/admin/roles', label: 'Admin Roles', Icon: ShieldCheck, superAdminOnly: true },
+  { to: '/admin/settings', label: 'Platform Settings', Icon: Settings, hideForSupport: true },
   { to: '/admin/audit-logs', label: 'Audit Logs', Icon: FileText },
 ];
 
@@ -40,10 +48,21 @@ export const AdminLayout: React.FC<{
   actions?: React.ReactNode;
   children: React.ReactNode;
 }> = ({ title, actions, children }) => {
-  const { user, logout } = useAuth();
+  const { user, logout, settings } = useAuth();
   const location = useLocation();
   const navigate = useNavigate();
   const [sidebarOpen, setSidebarOpen] = useState(false);
+
+  const visibleItems = ADMIN_ITEMS.filter((item) => {
+    if (item.superAdminOnly && !canPerformAdminAction(user?.role, 'manage_roles')) return false;
+    if (item.hideForSupport && !canPerformAdminAction(user?.role, 'manage_settings')) return false;
+    return true;
+  });
+
+  const handleLogout = async () => {
+    await logout();
+    navigate('/');
+  };
 
   const navContent = (
     <div className="flex flex-col h-full">
@@ -55,20 +74,25 @@ export const AdminLayout: React.FC<{
           type="button"
           aria-label="Close admin sidebar"
           onClick={() => setSidebarOpen(false)}
-          className="lg:hidden p-1.5 rounded-lg text-slate-600 dark:text-slate-300"
+          className="lg:hidden p-1.5 rounded-lg text-slate-600 dark:text-slate-300 cursor-pointer"
         >
           <X className="w-5 h-5" />
         </button>
       </div>
 
-      <div className="px-4 pt-3 pb-1">
+      <div className="px-4 pt-3 pb-1 flex items-center justify-between">
         <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
           Admin Console
         </span>
+        {user && (
+          <span className="text-[11px] font-medium text-emerald-700 dark:text-emerald-400">
+            {formatRoleLabel(user.role)}
+          </span>
+        )}
       </div>
 
       <nav aria-label="Admin navigation" className="flex-1 overflow-y-auto px-3 py-2 space-y-0.5">
-        {ADMIN_ITEMS.map(({ to, label, Icon, exact }) => {
+        {visibleItems.map(({ to, label, Icon, exact }) => {
           const active = exact
             ? location.pathname === to
             : location.pathname === to || location.pathname.startsWith(`${to}/`);
@@ -92,6 +116,7 @@ export const AdminLayout: React.FC<{
         <div className="pt-4 mt-4 border-t border-slate-200 dark:border-slate-800">
           <Link
             to="/dashboard"
+            onClick={() => setSidebarOpen(false)}
             className="flex items-center gap-2.5 px-3 py-2 text-sm font-medium rounded-lg text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800"
           >
             <ArrowLeft className="w-4 h-4 shrink-0" />
@@ -109,17 +134,16 @@ export const AdminLayout: React.FC<{
           <ThemeSwitcher compact />
           <button
             type="button"
-            onClick={() => {
-              logout();
-              navigate('/');
-            }}
+            onClick={handleLogout}
             className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-slate-600 dark:text-slate-300 hover:text-red-700 dark:hover:text-red-400 rounded-md hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
           >
             <LogOut className="w-3.5 h-3.5" />
             <span>Sign out</span>
           </button>
         </div>
-        <p className="text-[11px] text-slate-400 dark:text-slate-500">APQORA · HackifyPro</p>
+        <p className="text-[11px] text-slate-400 dark:text-slate-500">
+          {settings.platformName} · Product of {settings.companyName}
+        </p>
       </div>
     </div>
   );
@@ -146,7 +170,7 @@ export const AdminLayout: React.FC<{
               type="button"
               aria-label="Open admin menu"
               onClick={() => setSidebarOpen(true)}
-              className="lg:hidden p-2 -ml-2 rounded-lg text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800"
+              className="lg:hidden p-2 -ml-2 rounded-lg text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
             >
               <Menu className="w-5 h-5" />
             </button>

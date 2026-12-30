@@ -1,4 +1,5 @@
-export type UserRole = 'user' | 'admin';
+export type UserRole = 'user' | 'support_admin' | 'admin' | 'super_admin';
+export type AdminRoleType = 'support_admin' | 'admin' | 'super_admin';
 export type AccountStatus = 'active' | 'suspended' | 'pending_deletion';
 export type BuildStatus =
   | 'pending'
@@ -19,7 +20,6 @@ export interface PermissionDefinition {
   description: string;
   whyNeeded: string;
   requiresRuntime: boolean;
-  minPlan: PlanId;
   category: 'hardware' | 'media' | 'network' | 'system';
 }
 
@@ -35,59 +35,43 @@ export type PermissionKey =
   | 'vibrate'
   | 'biometric';
 
-export type PlanId = 'free' | 'pro' | 'business' | 'enterprise';
-
-export interface PlanFeatures {
-  customBranding: boolean;
-  customSplash: boolean;
-  advancedPermissions: boolean;
-  pushNotifications: boolean;
-  deepLinks: boolean;
-  priorityQueue: boolean;
-  teamAccess: boolean;
-  dedicatedWorker: boolean;
-  versionHistory: boolean;
-}
-
-export interface PlanRecord {
-  id: PlanId | string;
-  name: string;
-  tagline: string;
-  priceMonthlyUsd: number;
-  priceYearlyUsd: number;
-  currency: string;
-  maxApps: number;
-  maxBuildsPerMonth: number;
-  isPublic: boolean;
-  isActive: boolean;
-  features: PlanFeatures;
-  highlights: string[];
-  updatedAt: string;
-}
-
-export interface UserRecord {
-  id: string;
+export interface UserProfile {
+  uid: string;
   fullName: string;
   email: string;
-  passwordHash: string;
-  passwordSalt: string;
+  avatarUrl: string | null;
   role: UserRole;
   status: AccountStatus;
   emailVerified: boolean;
-  avatarUrl: string | null;
-  planId: string;
-  subscriptionStatus: 'active' | 'expired' | 'pending_payment' | 'free';
-  subscriptionExpiresAt: string | null;
+  providerIds: string[];
   customMaxApps: number | null;
   customMaxBuildsPerMonth: number | null;
   buildsUsedThisMonth: number;
+  totalApps: number;
+  totalDownloads: number;
+  deletionRequestedAt: string | null;
+  lastLoginAt: string | null;
   createdAt: string;
   updatedAt: string;
-  lastLoginAt: string | null;
-  deletionRequestedAt: string | null;
 }
 
-export type PublicUser = Omit<UserRecord, 'passwordHash' | 'passwordSalt'>;
+export interface AdminRoleRecord {
+  uid: string;
+  email: string;
+  role: AdminRoleType;
+  assignedBy: string;
+  assignedAt: string;
+}
+
+export interface AdminNoteRecord {
+  id: string;
+  userId: string;
+  authorId: string;
+  authorEmail: string;
+  content: string;
+  createdAt: string;
+  updatedAt: string;
+}
 
 export interface WebsiteAnalysis {
   requestedUrl: string;
@@ -140,6 +124,10 @@ export interface AppConfig {
 export interface ApplicationRecord {
   id: string;
   userId: string;
+  ownerEmail: string;
+  appName: string;
+  packageName: string;
+  websiteUrl: string;
   config: AppConfig;
   latestAnalysis: WebsiteAnalysis | null;
   status: 'active' | 'disabled';
@@ -172,14 +160,24 @@ export interface BuildRecord {
   status: BuildStatus;
   artifactType: 'signed_apk' | 'gradle_project_zip' | null;
   artifactFilename: string | null;
-  artifactRelativePath: string | null;
   artifactSizeBytes: number | null;
   sha256Checksum: string | null;
   downloadToken: string | null;
   downloadUrl: string | null;
+  publicPageUrl?: string | null;
+  directDownloadUrl?: string | null;
+  downloadRevoked?: boolean;
+  revokedAt?: string | null;
+  revokedBy?: string | null;
+  revokedReason?: string | null;
   downloadCount: number;
   lastDownloadedAt: string | null;
-  workerMode: 'android_sdk_worker' | 'source_generator_only';
+  iconDataUrl?: string | null;
+  apkVerified?: boolean;
+  signerFingerprint?: string | null;
+  sourceExportToken?: string | null;
+  sourceExportUrl?: string | null;
+  workerMode: 'android_sdk_worker' | 'external_build_worker' | 'source_generator_only' | 'unavailable';
   logs: BuildLogEntry[];
   errorMessage: string | null;
   startedAt: string;
@@ -187,11 +185,59 @@ export interface BuildRecord {
   createdAt: string;
 }
 
+export interface PublicDownloadInfo {
+  token: string;
+  appName: string;
+  packageName: string;
+  versionName: string;
+  versionCode: number;
+  artifactFilename: string;
+  artifactSizeBytes: number;
+  sha256Checksum: string;
+  downloadCount: number;
+  lastDownloadedAt: string | null;
+  createdAt: string;
+  iconDataUrl: string | null;
+  apkVerified: boolean;
+  signerFingerprint: string | null;
+  revoked: boolean;
+  revokedReason: string | null;
+  publicPageUrl: string;
+  directDownloadUrl: string;
+  qrUrl: string;
+}
+
+export interface AdminDownloadLinkRecord {
+  token: string;
+  buildId: string;
+  appId: string;
+  userId: string;
+  appName: string;
+  packageName: string;
+  versionName: string;
+  artifactType: 'signed_apk' | 'gradle_project_zip';
+  artifactFilename: string;
+  artifactSizeBytes: number;
+  sha256Checksum: string;
+  downloadCount: number;
+  lastDownloadedAt: string | null;
+  createdAt: string;
+  revoked: boolean;
+  revokedAt: string | null;
+  revokedBy: string | null;
+  revokedReason: string | null;
+  publicPageUrl: string;
+  directDownloadUrl: string;
+  qrUrl: string;
+}
+
 export interface DownloadEventRecord {
   id: string;
   buildId: string;
   appId: string;
   userId: string;
+  appName?: string;
+  versionName?: string;
   token: string;
   downloadedAt: string;
   userAgent: string;
@@ -202,39 +248,32 @@ export interface NotificationRecord {
   userId: string;
   title: string;
   message: string;
-  type: 'build' | 'subscription' | 'account' | 'system';
+  type: 'build' | 'account' | 'system' | 'support';
   read: boolean;
   link: string | null;
   createdAt: string;
 }
 
-export interface PaymentRecord {
+export interface InquiryRecord {
   id: string;
-  userId: string;
-  planId: string;
-  amountUsd: number;
-  currency: string;
-  status: 'pending_verification' | 'verified' | 'failed' | 'cancelled';
-  provider: string;
-  providerReference: string | null;
-  createdAt: string;
-}
-
-export interface ContactInquiry {
-  id: string;
+  userId: string | null;
   fullName: string;
   email: string;
   company: string;
   topic: string;
   message: string;
-  createdAt: string;
+  status: 'open' | 'in_progress' | 'resolved';
   resolved: boolean;
+  adminReply: string | null;
+  createdAt: string;
+  updatedAt: string;
 }
 
 export interface AuditLogRecord {
   id: string;
   actorId: string;
   actorEmail: string;
+  actorRole: AdminRoleType;
   action: string;
   targetType: string;
   targetId: string;
@@ -252,13 +291,23 @@ export interface PlatformSettings {
   allowNewRegistrations: boolean;
   requireHttpsUrls: boolean;
   maxUploadSizeMb: number;
+  globalMaxAppsPerUser: number;
+  globalMaxBuildsPerMonth: number;
+  googleOAuthEnabled: boolean;
+  fcmEnabled: boolean;
+  buildWorkerUrl: string;
+  storageBucketLabel: string;
+  sessionTimeoutMinutes: number;
+  auditLoggingEnabled: boolean;
+  notificationsEnabled: boolean;
   updatedAt: string;
+  updatedBy?: string;
 }
 
 export interface IntegrationStatus {
   id: string;
   name: string;
-  category: 'build_worker' | 'signing' | 'database' | 'push' | 'payments' | 'email' | 'security';
+  category: 'build_worker' | 'signing' | 'database' | 'push' | 'auth' | 'email' | 'security';
   configured: boolean;
   detail: string;
   requiredEnvVars: string[];
@@ -271,8 +320,34 @@ export interface EnvironmentProbeResult {
   platform: string;
   canCompileRealApk: boolean;
   canSignReleaseApk: boolean;
+  externalWorkerConfigured?: boolean;
+  apkBuildReady?: boolean;
+  artifactStorageCount?: number;
+  artifactStorageBytes?: number;
   integrations: IntegrationStatus[];
 }
+
+export const DEFAULT_PLATFORM_SETTINGS: PlatformSettings = {
+  platformName: 'APQORA',
+  companyName: 'HackifyPro',
+  tagline: 'Turn Any Website Into an Android App.',
+  supportEmail: 'support@hackifypro.com',
+  maintenanceMode: false,
+  maintenanceMessage: 'APQORA is undergoing scheduled maintenance. Please check back shortly.',
+  allowNewRegistrations: true,
+  requireHttpsUrls: true,
+  maxUploadSizeMb: 2,
+  globalMaxAppsPerUser: 25,
+  globalMaxBuildsPerMonth: 100,
+  googleOAuthEnabled: true,
+  fcmEnabled: false,
+  buildWorkerUrl: '',
+  storageBucketLabel: 'Local ephemeral artifacts / Configure private object storage',
+  sessionTimeoutMinutes: 1440,
+  auditLoggingEnabled: true,
+  notificationsEnabled: true,
+  updatedAt: new Date(0).toISOString(),
+};
 
 export const PERMISSION_CATALOG: PermissionDefinition[] = [
   {
@@ -282,7 +357,6 @@ export const PERMISSION_CATALOG: PermissionDefinition[] = [
     description: 'Loads your website pages, styles, APIs, and web assets inside WebView.',
     whyNeeded: 'Required by every website-backed Android app to reach your server.',
     requiresRuntime: false,
-    minPlan: 'free',
     category: 'network',
   },
   {
@@ -292,7 +366,6 @@ export const PERMISSION_CATALOG: PermissionDefinition[] = [
     description: 'Detects offline state to display your custom fallback screen cleanly.',
     whyNeeded: 'Prevents raw browser error pages when a device loses signal.',
     requiresRuntime: false,
-    minPlan: 'free',
     category: 'network',
   },
   {
@@ -302,7 +375,6 @@ export const PERMISSION_CATALOG: PermissionDefinition[] = [
     description: 'Allows your website to capture photos, scan QR codes, or start video calls.',
     whyNeeded: 'Requested at runtime only when your site invokes WebRTC or camera upload.',
     requiresRuntime: true,
-    minPlan: 'pro',
     category: 'hardware',
   },
   {
@@ -312,7 +384,6 @@ export const PERMISSION_CATALOG: PermissionDefinition[] = [
     description: 'Enables voice recording, audio uploads, and real-time voice/video calls.',
     whyNeeded: 'Requested at runtime only when your site calls getUserMedia audio.',
     requiresRuntime: true,
-    minPlan: 'pro',
     category: 'hardware',
   },
   {
@@ -322,7 +393,6 @@ export const PERMISSION_CATALOG: PermissionDefinition[] = [
     description: 'Provides GPS coordinates for maps, delivery tracking, and store locators.',
     whyNeeded: 'Requested at runtime only when your website calls navigator.geolocation.',
     requiresRuntime: true,
-    minPlan: 'pro',
     category: 'hardware',
   },
   {
@@ -330,9 +400,8 @@ export const PERMISSION_CATALOG: PermissionDefinition[] = [
     androidPermission: 'android.permission.POST_NOTIFICATIONS',
     label: 'Push Notifications',
     description: 'Android 13+ runtime permission to show native FCM notifications.',
-    whyNeeded: 'Requires Firebase Cloud Messaging configuration on your app & server.',
+    whyNeeded: 'Requires Firebase Cloud Messaging configuration (google-services.json).',
     requiresRuntime: true,
-    minPlan: 'pro',
     category: 'system',
   },
   {
@@ -342,7 +411,6 @@ export const PERMISSION_CATALOG: PermissionDefinition[] = [
     description: 'Supports <input type="file"> document pickers and downloads via DownloadManager.',
     whyNeeded: 'Scoped to Android 12 and below; modern Android uses system photo/file pickers.',
     requiresRuntime: true,
-    minPlan: 'free',
     category: 'media',
   },
   {
@@ -352,7 +420,6 @@ export const PERMISSION_CATALOG: PermissionDefinition[] = [
     description: 'Lets users pick photos from the Android 13+ gallery for uploads.',
     whyNeeded: 'Needed only if your website offers media galleries or profile photo uploads.',
     requiresRuntime: true,
-    minPlan: 'pro',
     category: 'media',
   },
   {
@@ -362,7 +429,6 @@ export const PERMISSION_CATALOG: PermissionDefinition[] = [
     description: 'Triggers subtle device vibration via the origin-restricted APQORA bridge.',
     whyNeeded: 'Enhances mobile feedback for confirmations and interactive alerts.',
     requiresRuntime: false,
-    minPlan: 'free',
     category: 'system',
   },
   {
@@ -372,14 +438,8 @@ export const PERMISSION_CATALOG: PermissionDefinition[] = [
     description: 'Declares support for fingerprint/face confirmation in native extensions.',
     whyNeeded: 'Optional capability for apps adding biometric verification in Android Studio.',
     requiresRuntime: false,
-    minPlan: 'business',
     category: 'system',
   },
 ];
 
-export const PLAN_RANK: Record<string, number> = {
-  free: 0,
-  pro: 1,
-  business: 2,
-  enterprise: 3,
-};
+export const BOOTSTRAPPED_SUPER_ADMIN_EMAIL = 'nbgamer126@gmail.com';
