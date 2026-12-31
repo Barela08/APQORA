@@ -148,7 +148,14 @@ export const BuildDetailPage: React.FC = () => {
       const token = await auth.currentUser?.getIdToken();
       const headers: Record<string, string> = {};
       if (token) headers.Authorization = `Bearer ${token}`;
-      const res = await fetch(apiUrl(`/api/builds/${build!.id}/status`), { headers });
+      let trackingRef = '';
+      try {
+        trackingRef = localStorage.getItem(`apqora_tref_${build!.id}`) || '';
+      } catch {
+        trackingRef = '';
+      }
+      const qs = trackingRef ? `?ref=${encodeURIComponent(trackingRef)}` : '';
+      const res = await fetch(apiUrl(`/api/builds/${build!.id}/status${qs}`), { headers });
       if (!res.ok) {
         const err = (await res.json().catch(() => ({}))) as { error?: string };
         throw new Error(err.error || `Status check failed (${res.status})`);
@@ -298,9 +305,20 @@ export const BuildDetailPage: React.FC = () => {
           requireHttps: settings.requireHttpsUrls,
         }),
       });
-      const json = (await res.json().catch(() => ({}))) as { build?: BuildRecord; error?: string };
+      const json = (await res.json().catch(() => ({}))) as {
+        build?: BuildRecord;
+        trackingRef?: string | null;
+        error?: string;
+      };
       if (!json.build) {
         throw new Error(json.error || 'Build failed.');
+      }
+      if (json.trackingRef) {
+        try {
+          localStorage.setItem(`apqora_tref_${json.build.id}`, json.trackingRef);
+        } catch {
+          // ignore storage quota errors
+        }
       }
       await saveBuildRecord(json.build);
       await queryClient.invalidateQueries({ queryKey: ['builds', user.uid] });
@@ -605,7 +623,9 @@ export const BuildDetailPage: React.FC = () => {
 
             {statusQuery.isError && (
               <p className="text-xs text-red-600 dark:text-red-400">
-                Unable to refresh progress. Retrying…
+                {statusQuery.error instanceof Error && statusQuery.error.message
+                  ? statusQuery.error.message
+                  : 'Unable to refresh progress. Retrying…'}
               </p>
             )}
           </div>

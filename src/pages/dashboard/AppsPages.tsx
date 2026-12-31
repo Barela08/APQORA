@@ -249,9 +249,17 @@ export const AppDetailsPage: React.FC = () => {
       });
       const res = (await response.json().catch(() => ({}))) as {
         build?: BuildRecord;
+        trackingRef?: string | null;
         error?: string;
       };
       if (!res.build) throw new Error(res.error || 'Build request failed.');
+      if (res.trackingRef) {
+        try {
+          localStorage.setItem(`apqora_tref_${res.build.id}`, res.trackingRef);
+        } catch {
+          // ignore storage quota errors
+        }
+      }
       await saveBuildRecord(res.build);
       await createNotification({
         userId: user.uid,

@@ -8,7 +8,9 @@ import {
   computeCircleCiProgress,
   getCircleCiConfig,
   makeSignedCircleToken,
+  makeSignedPipelineRef,
   parseSignedCircleToken,
+  parseSignedPipelineRef,
   prepareConfigBase64ForCircleCi,
   prepareConfigParamsForCircleCi,
 } from './circleciBuilder';
@@ -82,6 +84,17 @@ test('makeSignedCircleToken and parseSignedCircleToken verify HMAC and reject ta
   assert.equal(parseSignedCircleToken(token, secret), 42);
   assert.equal(parseSignedCircleToken(token, 'CCIPAT_wrong'), null);
   assert.equal(parseSignedCircleToken(token.replace('cci_42_', 'cci_43_'), secret), null);
+});
+
+test('makeSignedPipelineRef and parseSignedPipelineRef verify HMAC and reject tampering', () => {
+  const secret = 'CCIPAT_secret_12345';
+  const pipelineId = '123e4567-e89b-12d3-a456-426614174000';
+  const ref = makeSignedPipelineRef(pipelineId, secret);
+  assert.match(ref, /^prf_[0-9a-f-]{36}_[a-zA-Z0-9_-]{20}$/);
+  assert.equal(parseSignedPipelineRef(ref, secret), pipelineId);
+  assert.equal(parseSignedPipelineRef(ref, 'CCIPAT_wrong'), null);
+  assert.equal(parseSignedPipelineRef(ref.replace('426614174000', '426614174001'), secret), null);
+  assert.equal(parseSignedPipelineRef('not-a-ref', secret), null);
 });
 
 test('prepareConfigParamsForCircleCi compresses and chunks under CircleCI 512-char limit', () => {

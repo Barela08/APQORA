@@ -122,6 +122,27 @@ export function parseSignedCircleToken(rawToken: string, cciToken: string): numb
   return jobNum;
 }
 
+export function makeSignedPipelineRef(pipelineId: string, token: string): string {
+  const cleanId = pipelineId.trim().toLowerCase();
+  const sig = crypto
+    .createHmac('sha256', getTokenSigningKey(token))
+    .update(`cci_pipe:${cleanId}`)
+    .digest('base64url')
+    .slice(0, 20);
+  return `prf_${cleanId}_${sig}`;
+}
+
+export function parseSignedPipelineRef(rawRef: string, cciToken: string): string | null {
+  const match = /^prf_([0-9a-f-]{36})_([a-zA-Z0-9_-]{20})$/i.exec(rawRef.trim());
+  if (!match) return null;
+  const idPart = match[1].toLowerCase();
+  const expected = makeSignedPipelineRef(idPart, cciToken);
+  const a = Buffer.from(rawRef.trim());
+  const b = Buffer.from(expected);
+  if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return null;
+  return idPart;
+}
+
 function savePipelineMapping(buildId: string, entry: BuildPipelineMapEntry): void {
   memPipelineMap.set(buildId, entry);
   try {
@@ -340,6 +361,22 @@ interface ExtractedCciArtifact {
 
 const cciArtifactCache = new Map<number, { cachedAt: number; data: ExtractedCciArtifact }>();
 
+async function fetchCircleCiArtifact(url: string, token: string): Promise<Response> {
+  const first = await fetch(url, { headers: cciHeaders(token), redirect: 'manual' });
+  if (first.status >= 300 && first.status < 400) {
+    const loc = first.headers.get('location');
+    if (loc) {
+      const target = new URL(loc, url);
+      const isCircleCi = target.hostname.endsWith('.circleci.com') || target.hostname === 'circleci.com';
+      return fetch(target.toString(), {
+        headers: isCircleCi ? cciHeaders(token) : undefined,
+        redirect: 'follow',
+      });
+    }
+  }
+  return first;
+}
+
 export async function downloadCircleCiArtifactByJob(
   jobNumber: number,
   cfg?: CircleCiConfig | null
@@ -366,7 +403,7 @@ export async function downloadCircleCiArtifactByJob(
     throw new Error('Compiled APK artifact was not found.');
   }
 
-  const apkRes = await fetch(apkItem.url, { headers: cciHeaders(activeCfg.token), redirect: 'follow' });
+  const apkRes = await fetchCircleCiArtifact(apkItem.url, activeCfg.token);
   if (!apkRes.ok) {
     throw new Error(`Failed to download APK artifact (HTTP ${apkRes.status}).`);
   }
@@ -393,7 +430,7 @@ export async function downloadCircleCiArtifactByJob(
   const metaItem = items.find((i) => i.path.endsWith('metadata.json'));
   if (metaItem) {
     try {
-      const mRes = await fetch(metaItem.url, { headers: cciHeaders(activeCfg.token), redirect: 'follow' });
+      const mRes = await fetchCircleCiArtifact(metaItem.url, activeCfg.token);
       if (mRes.ok) {
         const parsed = (await mRes.json()) as Partial<CircleCiArtifactMetadata>;
         metadata = {
@@ -427,11 +464,61 @@ export async function downloadCircleCiArtifactByJob(
   return extracted;
 }
 
+async function matchesBuildId(
+  p: { id: string; created_at: string; trigger_parameters?: Record<string, unknown> },
+  buildId: string,
+  cfg: CircleCiConfig
+): Promise<boolean> {
+  if (p.trigger_parameters?.build_id === buildId) return true;
+
+  try {
+    const [detailRes, cfgRes] = await Promise.all([
+      fetch(`https://circleci.com/api/v2/pipeline/${p.id}`, { headers: cciHeaders(cfg.token) }).catch(() => null),
+      fetch(`https://circleci.com/api/v2/pipeline/${p.id}/config`, { headers: cciHeaders(cfg.token) }).catch(() => null),
+    ]);
+    if (detailRes?.ok) {
+      const detail = (await detailRes.json()) as { trigger_parameters?: Record<string, unknown> };
+      if (detail.trigger_parameters?.build_id === buildId) return true;
+    }
+    if (cfgRes?.ok) {
+      const cfgJson = (await cfgRes.json()) as { compiled?: string; source?: string };
+      if (typeof cfgJson.compiled === 'string' && cfgJson.compiled.includes(buildId)) return true;
+    }
+  } catch {
+    // fall through to artifact check
+  }
+
+  try {
+    const wfRes = await fetch(`https://circleci.com/api/v2/pipeline/${p.id}/workflow`, {
+      headers: cciHeaders(cfg.token),
+    });
+    if (!wfRes.ok) return false;
+    const wfJson = (await wfRes.json()) as { items?: Array<{ id: string; name: string }> };
+    const wf = (wfJson.items || []).find((w) => w.name === 'apqora-apk-build');
+    if (!wf) return false;
+    const jobRes = await fetch(`https://circleci.com/api/v2/workflow/${wf.id}/job`, {
+      headers: cciHeaders(cfg.token),
+    });
+    if (!jobRes.ok) return false;
+    const jobJson = (await jobRes.json()) as { items?: Array<{ job_number?: number }> };
+    const jobNum = jobJson.items?.[0]?.job_number;
+    if (!jobNum) return false;
+    const artRes = await fetch(`https://circleci.com/api/v2/project/${cfg.projectSlug}/job/${jobNum}/artifacts`, {
+      headers: cciHeaders(cfg.token),
+    });
+    if (!artRes.ok) return false;
+    const artJson = (await artRes.json()) as { items?: Array<{ path: string }> };
+    return (artJson.items || []).some((a) => a.path.includes(`/${buildId}/`));
+  } catch {
+    return false;
+  }
+}
+
 async function resolvePipelineId(buildId: string, cfg: CircleCiConfig): Promise<string | null> {
   const known = loadPipelineMapping(buildId);
   if (known) return known.pipelineId;
 
-  // Cold-start fallback: inspect recent pipelines on this branch (works while queued, running, failed, or done)
+  // Cold-start fallback: inspect recent pipelines in parallel
   const listUrl = `https://circleci.com/api/v2/project/${cfg.projectSlug}/pipeline?branch=${encodeURIComponent(cfg.branch)}`;
   const res = await fetch(listUrl, { headers: cciHeaders(cfg.token) });
   if (!res.ok) return null;
@@ -439,79 +526,22 @@ async function resolvePipelineId(buildId: string, cfg: CircleCiConfig): Promise<
     items?: Array<{ id: string; created_at: string; trigger_parameters?: Record<string, unknown> }>;
   };
 
-  for (const p of (json.items || []).slice(0, 15)) {
-    if (p.trigger_parameters?.build_id === buildId) {
-      savePipelineMapping(buildId, { pipelineId: p.id, createdAt: p.created_at });
-      return p.id;
-    }
-
-    // Check full pipeline detail (some API responses omit trigger_parameters from the list endpoint)
-    try {
-      const detailRes = await fetch(`https://circleci.com/api/v2/pipeline/${p.id}`, {
-        headers: cciHeaders(cfg.token),
-      });
-      if (detailRes.ok) {
-        const detail = (await detailRes.json()) as {
-          trigger_parameters?: Record<string, unknown>;
-        };
-        if (detail.trigger_parameters?.build_id === buildId) {
-          savePipelineMapping(buildId, { pipelineId: p.id, createdAt: p.created_at });
-          return p.id;
-        }
-      }
-    } catch {
-      // continue to config/artifact fallback
-    }
-
-    // Check compiled pipeline config where << pipeline.parameters.build_id >> is substituted literally
-    try {
-      const cfgRes = await fetch(`https://circleci.com/api/v2/pipeline/${p.id}/config`, {
-        headers: cciHeaders(cfg.token),
-      });
-      if (cfgRes.ok) {
-        const cfgJson = (await cfgRes.json()) as { compiled?: string };
-        if (typeof cfgJson.compiled === 'string' && cfgJson.compiled.includes(buildId)) {
-          savePipelineMapping(buildId, { pipelineId: p.id, createdAt: p.created_at });
-          return p.id;
-        }
-      }
-    } catch {
-      // continue to artifact fallback
-    }
-
-    // Final fallback: match artifact path containing /<buildId>/
-    try {
-      const wfRes = await fetch(`https://circleci.com/api/v2/pipeline/${p.id}/workflow`, {
-        headers: cciHeaders(cfg.token),
-      });
-      if (!wfRes.ok) continue;
-      const wfJson = (await wfRes.json()) as { items?: Array<{ id: string; name: string }> };
-      const wf = (wfJson.items || []).find((w) => w.name === 'apqora-apk-build');
-      if (!wf) continue;
-      const jobRes = await fetch(`https://circleci.com/api/v2/workflow/${wf.id}/job`, {
-        headers: cciHeaders(cfg.token),
-      });
-      if (!jobRes.ok) continue;
-      const jobJson = (await jobRes.json()) as { items?: Array<{ job_number?: number }> };
-      const jobNum = jobJson.items?.[0]?.job_number;
-      if (!jobNum) continue;
-      const artRes = await fetch(`https://circleci.com/api/v2/project/${cfg.projectSlug}/job/${jobNum}/artifacts`, {
-        headers: cciHeaders(cfg.token),
-      });
-      if (!artRes.ok) continue;
-      const artJson = (await artRes.json()) as { items?: Array<{ path: string }> };
-      if ((artJson.items || []).some((a) => a.path.includes(`/${buildId}/`))) {
-        savePipelineMapping(buildId, { pipelineId: p.id, createdAt: p.created_at });
-        return p.id;
-      }
-    } catch {
-      // continue checking next pipeline
-    }
+  const candidates = (json.items || []).slice(0, 10);
+  const results = await Promise.all(
+    candidates.map(async (p) => ((await matchesBuildId(p, buildId, cfg)) ? p : null))
+  );
+  const matched = results.find(Boolean);
+  if (matched) {
+    savePipelineMapping(buildId, { pipelineId: matched.id, createdAt: matched.created_at });
+    return matched.id;
   }
   return null;
 }
 
-export async function pollCircleCiBuild(buildId: string): Promise<CircleCiPollResult> {
+export async function pollCircleCiBuild(
+  buildId: string,
+  pipelineIdHint?: string | null
+): Promise<CircleCiPollResult> {
   const cfg = getCircleCiConfig();
   if (!cfg) {
     return {
@@ -523,7 +553,7 @@ export async function pollCircleCiBuild(buildId: string): Promise<CircleCiPollRe
     };
   }
 
-  const pipelineId = await resolvePipelineId(buildId, cfg);
+  const pipelineId = pipelineIdHint || (await resolvePipelineId(buildId, cfg));
   if (!pipelineId) {
     return {
       status: 'queued',

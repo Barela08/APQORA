@@ -19,7 +19,9 @@ import {
   dispatchCircleCiBuild,
   downloadCircleCiArtifactByJob,
   getCircleCiConfig,
+  makeSignedPipelineRef,
   parseSignedCircleToken,
+  parseSignedPipelineRef,
   pollCircleCiBuild,
 } from './circleciBuilder.js';
 import {
@@ -584,8 +586,13 @@ export function createApiApp() {
           completedAt: null,
           createdAt: startedAt,
         };
+        const trackingRef =
+          cciConfig && 'pipelineId' in dispatch && dispatch.pipelineId
+            ? makeSignedPipelineRef(dispatch.pipelineId, cciConfig.token)
+            : null;
         return res.status(202).json({
           build: queuedBuild,
+          trackingRef,
           probe: {
             canCompileRealApk: probe.canCompileRealApk,
             canSignReleaseApk: probe.canSignReleaseApk,
@@ -904,7 +911,8 @@ export function createApiApp() {
     if (!/^bld_[a-zA-Z0-9_-]{4,64}$/.test(buildId)) {
       return res.status(400).json({ error: 'Invalid build ID.' });
     }
-    const useCircle = Boolean(getCircleCiConfig());
+    const cciCfg = getCircleCiConfig();
+    const useCircle = Boolean(cciCfg);
     const useGh = Boolean(getGitHubActionsConfig());
     if (!useCircle && !useGh) {
       return res.status(503).json({
@@ -913,8 +921,11 @@ export function createApiApp() {
       });
     }
     try {
+      const rawRef = String(req.query.ref || '').trim();
+      const pipelineIdHint =
+        cciCfg && rawRef ? parseSignedPipelineRef(rawRef, cciCfg.token) : null;
       const result = useCircle
-        ? await pollCircleCiBuild(buildId)
+        ? await pollCircleCiBuild(buildId, pipelineIdHint)
         : await pollGitHubActionsBuild(buildId);
       if (result.status === 'completed' && result.artifact) {
         const { artifact } = result;

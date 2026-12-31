@@ -290,10 +290,18 @@ export const CreateAppWizard: React.FC = () => {
       });
       const buildRes = (await response.json().catch(() => ({}))) as {
         build?: BuildRecord;
+        trackingRef?: string | null;
         error?: string;
       };
       if (!buildRes.build) {
         throw new Error(buildRes.error || 'APK build request failed.');
+      }
+      if (buildRes.trackingRef) {
+        try {
+          localStorage.setItem(`apqora_tref_${buildRes.build.id}`, buildRes.trackingRef);
+        } catch {
+          // ignore storage quota errors
+        }
       }
 
       await saveBuildRecord(buildRes.build);

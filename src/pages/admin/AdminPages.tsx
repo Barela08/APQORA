@@ -1197,11 +1197,19 @@ export const AdminBuildsPage: React.FC = () => {
       });
       const res = (await response.json().catch(() => ({}))) as {
         build?: BuildRecord;
+        trackingRef?: string | null;
         error?: string;
       };
       if (!res.build) {
         setRetryError(res.error || 'Build retry failed.');
         return;
+      }
+      if (res.trackingRef) {
+        try {
+          localStorage.setItem(`apqora_tref_${res.build.id}`, res.trackingRef);
+        } catch {
+          // ignore storage quota errors
+        }
       }
       await saveBuildRecord({ ...res.build, userId: app.userId });
       await writeAuditLog({
