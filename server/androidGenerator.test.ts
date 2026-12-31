@@ -97,6 +97,18 @@ test('generateAndroidProjectZip configures startup permissions, CookieManager, a
     assert.match(mainKt, /loadWithOverviewMode = true/);
     assert.match(mainKt, /isAllowedNavigationUrl/);
     assert.match(mainKt, /file:\/\/\/android_asset\/offline\.html/);
+    assert.match(mainKt, /setGeolocationEnabled\(true\)/);
+    assert.match(mainKt, /currentPageUrl/);
+    assert.match(mainKt, /injectNativeWebBridge\(\)/);
+    assert.match(mainKt, /window\.Notification = ApqoraNotification/);
+    assert.match(mainKt, /navigator\.permissions\.query/);
+
+    const bridgeKt = await zip.file(names.find((n) => n.endsWith('ApqoraBridge.kt'))!)!.async('string');
+    assert.match(bridgeKt, /fun getPermissionState/);
+    assert.match(bridgeKt, /fun requestPermission/);
+    assert.match(bridgeKt, /fun showNotification/);
+    assert.match(bridgeKt, /R\.drawable\.apqora_custom_icon/);
+    assert.match(bridgeKt, /setLargeIcon/);
 
     const proguard = await zip.file(names.find((n) => n.endsWith('proguard-rules.pro'))!)!.async('string');
     assert.match(proguard, /MainActivity/);
