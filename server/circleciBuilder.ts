@@ -361,20 +361,39 @@ interface ExtractedCciArtifact {
 
 const cciArtifactCache = new Map<number, { cachedAt: number; data: ExtractedCciArtifact }>();
 
-async function fetchCircleCiArtifact(url: string, token: string): Promise<Response> {
-  const first = await fetch(url, { headers: cciHeaders(token), redirect: 'manual' });
-  if (first.status >= 300 && first.status < 400) {
-    const loc = first.headers.get('location');
-    if (loc) {
-      const target = new URL(loc, url);
-      const isCircleCi = target.hostname.endsWith('.circleci.com') || target.hostname === 'circleci.com';
-      return fetch(target.toString(), {
-        headers: isCircleCi ? cciHeaders(token) : undefined,
-        redirect: 'follow',
-      });
+export function isCircleCiArtifactHost(hostname: string): boolean {
+  const h = hostname.toLowerCase();
+  return (
+    h === 'circleci.com' ||
+    h.endsWith('.circleci.com') ||
+    h === 'circle-artifacts.com' ||
+    h.endsWith('.circle-artifacts.com')
+  );
+}
+
+export async function fetchCircleCiArtifact(
+  url: string,
+  token: string,
+  fetchImpl: typeof fetch = fetch
+): Promise<Response> {
+  let currentUrl = url;
+  for (let hop = 0; hop < 5; hop += 1) {
+    const parsed = new URL(currentUrl);
+    const includeAuth = isCircleCiArtifactHost(parsed.hostname);
+    const res = await fetchImpl(currentUrl, {
+      headers: includeAuth ? cciHeaders(token) : undefined,
+      redirect: 'manual',
+      signal: AbortSignal.timeout(15_000),
+    });
+    if (res.status >= 300 && res.status < 400) {
+      const loc = res.headers.get('location');
+      if (!loc) return res;
+      currentUrl = new URL(loc, currentUrl).toString();
+      continue;
     }
+    return res;
   }
-  return first;
+  throw new Error('Too many redirects while downloading APK artifact.');
 }
 
 export async function downloadCircleCiArtifactByJob(
@@ -591,9 +610,10 @@ export async function pollCircleCiBuild(
     throw new Error(`Unable to check build status (HTTP ${jobRes.status}).`);
   }
   const jobJson = (await jobRes.json()) as {
-    items?: Array<{ job_number?: number; status: string; started_at?: string }>;
+    items?: Array<{ name?: string; job_number?: number; status: string; started_at?: string }>;
   };
-  const job = (jobJson.items || [])[0];
+  const job =
+    (jobJson.items || []).find((j) => j.name === 'compile-apk') || (jobJson.items || [])[0];
   if (!job || !job.job_number) {
     return {
       status: 'queued',

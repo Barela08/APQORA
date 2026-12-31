@@ -63,7 +63,9 @@ export const PublicDownloadPage: React.FC = () => {
       const a = document.createElement('a');
       a.href = apiUrl(`/api/downloads/${encodeURIComponent(info.token)}`);
       a.download = info.artifactFilename;
+      document.body.appendChild(a);
       a.click();
+      a.remove();
     }
   }, [info, params, started]);
 
@@ -71,9 +73,11 @@ export const PublicDownloadPage: React.FC = () => {
     if (!info || info.revoked) return;
     setStarted(true);
     const a = document.createElement('a');
-    a.href = `/api/downloads/${encodeURIComponent(info.token)}`;
+    a.href = apiUrl(`/api/downloads/${encodeURIComponent(info.token)}`);
     a.download = info.artifactFilename;
+    document.body.appendChild(a);
     a.click();
+    a.remove();
     setInfo((prev) => (prev ? { ...prev, downloadCount: prev.downloadCount + 1 } : prev));
   };
 

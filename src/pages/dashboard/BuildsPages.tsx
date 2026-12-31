@@ -280,7 +280,9 @@ export const BuildDetailPage: React.FC = () => {
     const a = document.createElement('a');
     a.href = directApkUrl;
     a.download = effectiveBuild.artifactFilename || `${effectiveBuild.packageName}-v${effectiveBuild.versionName}.apk`;
+    document.body.appendChild(a);
     a.click();
+    a.remove();
   };
 
   const handleRetryBuild = async () => {

@@ -6,7 +6,9 @@ import {
   CCI_PARAM_CHUNK_SIZE,
   CCI_PARAM_MAX_CHUNKS,
   computeCircleCiProgress,
+  fetchCircleCiArtifact,
   getCircleCiConfig,
+  isCircleCiArtifactHost,
   makeSignedCircleToken,
   makeSignedPipelineRef,
   parseSignedCircleToken,
@@ -139,4 +141,43 @@ test('computeCircleCiProgress returns white-label percentages from steps or elap
   assert.equal(compiling.progress, 78);
   assert.match(compiling.stageLabel, /compiling/i);
   assert.ok(!/circleci|github/i.test(compiling.stageLabel));
+});
+
+test('fetchCircleCiArtifact strips Authorization on multi-hop redirect to external storage', async () => {
+  assert.equal(isCircleCiArtifactHost('circleci.com'), true);
+  assert.equal(isCircleCiArtifactHost('output.circle-artifacts.com'), true);
+  assert.equal(isCircleCiArtifactHost('s3.amazonaws.com'), false);
+  assert.equal(isCircleCiArtifactHost('evil-circleci.com'), false);
+
+  const seen: Array<{ url: string; auth: string | undefined }> = [];
+  const fakeFetch: typeof fetch = async (input, init) => {
+    const url = String(input);
+    const hdrs = init?.headers as Record<string, string> | undefined;
+    seen.push({ url, auth: hdrs?.Authorization });
+    if (seen.length === 1) {
+      return new Response(null, {
+        status: 302,
+        headers: { location: 'https://output.circle-artifacts.com/output/job/1/app.apk' },
+      });
+    }
+    if (seen.length === 2) {
+      return new Response(null, {
+        status: 302,
+        headers: { location: 'https://circle-production-action-output.s3.amazonaws.com/app.apk?sig=1' },
+      });
+    }
+    return new Response('apk-bytes', { status: 200 });
+  };
+
+  const res = await fetchCircleCiArtifact(
+    'https://circleci.com/api/v2/artifact/1',
+    'CCIPAT_secret_12345',
+    fakeFetch
+  );
+  assert.equal(res.status, 200);
+  assert.equal(await res.text(), 'apk-bytes');
+  assert.equal(seen.length, 3);
+  assert.equal(seen[0].auth, 'Bearer CCIPAT_secret_12345');
+  assert.equal(seen[1].auth, 'Bearer CCIPAT_secret_12345');
+  assert.equal(seen[2].auth, undefined);
 });
