@@ -187,6 +187,96 @@ parameters:
   c59:
     type: string
     default: ""
+  c60:
+    type: string
+    default: ""
+  c61:
+    type: string
+    default: ""
+  c62:
+    type: string
+    default: ""
+  c63:
+    type: string
+    default: ""
+  c64:
+    type: string
+    default: ""
+  c65:
+    type: string
+    default: ""
+  c66:
+    type: string
+    default: ""
+  c67:
+    type: string
+    default: ""
+  c68:
+    type: string
+    default: ""
+  c69:
+    type: string
+    default: ""
+  c70:
+    type: string
+    default: ""
+  c71:
+    type: string
+    default: ""
+  c72:
+    type: string
+    default: ""
+  c73:
+    type: string
+    default: ""
+  c74:
+    type: string
+    default: ""
+  c75:
+    type: string
+    default: ""
+  c76:
+    type: string
+    default: ""
+  c77:
+    type: string
+    default: ""
+  c78:
+    type: string
+    default: ""
+  c79:
+    type: string
+    default: ""
+  c80:
+    type: string
+    default: ""
+  c81:
+    type: string
+    default: ""
+  c82:
+    type: string
+    default: ""
+  c83:
+    type: string
+    default: ""
+  c84:
+    type: string
+    default: ""
+  c85:
+    type: string
+    default: ""
+  c86:
+    type: string
+    default: ""
+  c87:
+    type: string
+    default: ""
+  c88:
+    type: string
+    default: ""
+  c89:
+    type: string
+    default: ""
 
 jobs:
   compile-apk:
@@ -310,6 +400,36 @@ jobs:
             C57: "<< pipeline.parameters.c57 >>"
             C58: "<< pipeline.parameters.c58 >>"
             C59: "<< pipeline.parameters.c59 >>"
+            C60: "<< pipeline.parameters.c60 >>"
+            C61: "<< pipeline.parameters.c61 >>"
+            C62: "<< pipeline.parameters.c62 >>"
+            C63: "<< pipeline.parameters.c63 >>"
+            C64: "<< pipeline.parameters.c64 >>"
+            C65: "<< pipeline.parameters.c65 >>"
+            C66: "<< pipeline.parameters.c66 >>"
+            C67: "<< pipeline.parameters.c67 >>"
+            C68: "<< pipeline.parameters.c68 >>"
+            C69: "<< pipeline.parameters.c69 >>"
+            C70: "<< pipeline.parameters.c70 >>"
+            C71: "<< pipeline.parameters.c71 >>"
+            C72: "<< pipeline.parameters.c72 >>"
+            C73: "<< pipeline.parameters.c73 >>"
+            C74: "<< pipeline.parameters.c74 >>"
+            C75: "<< pipeline.parameters.c75 >>"
+            C76: "<< pipeline.parameters.c76 >>"
+            C77: "<< pipeline.parameters.c77 >>"
+            C78: "<< pipeline.parameters.c78 >>"
+            C79: "<< pipeline.parameters.c79 >>"
+            C80: "<< pipeline.parameters.c80 >>"
+            C81: "<< pipeline.parameters.c81 >>"
+            C82: "<< pipeline.parameters.c82 >>"
+            C83: "<< pipeline.parameters.c83 >>"
+            C84: "<< pipeline.parameters.c84 >>"
+            C85: "<< pipeline.parameters.c85 >>"
+            C86: "<< pipeline.parameters.c86 >>"
+            C87: "<< pipeline.parameters.c87 >>"
+            C88: "<< pipeline.parameters.c88 >>"
+            C89: "<< pipeline.parameters.c89 >>"
           command: |
             set -euo pipefail
             ln -sfn /tmp/apqora-gen-deps/node_modules node_modules
@@ -317,13 +437,13 @@ jobs:
               const zlib = require("zlib");
               const { execFileSync } = require("child_process");
               let b64 = "";
-              for (let i = 0; i < 60; i++) {
+              for (let i = 0; i < 90; i++) {
                 b64 += process.env["C" + String(i).padStart(2, "0")] || "";
               }
               if (!b64) throw new Error("Missing build configuration chunks.");
               const configJson = zlib.gunzipSync(Buffer.from(b64, "base64")).toString("utf8");
               const childEnv = { ...process.env, CONFIG_JSON: configJson };
-              for (let i = 0; i < 60; i++) {
+              for (let i = 0; i < 90; i++) {
                 delete childEnv["C" + String(i).padStart(2, "0")];
               }
               execFileSync("/tmp/apqora-gen-deps/node_modules/.bin/tsx", ["scripts/ci-build-apk.mts"], {

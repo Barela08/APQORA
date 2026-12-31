@@ -176,7 +176,7 @@ function loadPipelineMapping(buildId: string): BuildPipelineMapEntry | null {
 }
 
 export const CCI_PARAM_CHUNK_SIZE = 500;
-export const CCI_PARAM_MAX_CHUNKS = 60;
+export const CCI_PARAM_MAX_CHUNKS = 90;
 
 export function prepareConfigParamsForCircleCi(config: AppConfig): {
   params: Record<string, string>;

@@ -114,8 +114,8 @@ test('prepareConfigParamsForCircleCi compresses and chunks under CircleCI 512-ch
   const decoded = JSON.parse(zlib.gunzipSync(Buffer.from(joined, 'base64')).toString('utf8'));
   assert.equal(decoded.appName, 'HAXCHAT');
 
-  // High-entropy base64 icon exceeds max compressed chunk budget -> cleanly stripped
-  const randomIcon = crypto.randomBytes(40_000).toString('base64');
+  // High-entropy base64 icon exceeds max compressed chunk budget (90 * 500 = 45,000) -> cleanly stripped
+  const randomIcon = crypto.randomBytes(50_000).toString('base64');
   const huge = prepareConfigParamsForCircleCi({
     ...sampleConfig,
     iconDataUrl: `data:image/png;base64,${randomIcon}`,

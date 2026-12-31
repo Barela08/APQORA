@@ -52,17 +52,41 @@ async function resizeImageFileToPngDataUrl(file: File, size = 192): Promise<stri
       const img = new Image();
       img.onerror = () => reject(new Error('Uploaded file is not a valid image.'));
       img.onload = () => {
-        const canvas = document.createElement('canvas');
-        canvas.width = size;
-        canvas.height = size;
-        const ctx = canvas.getContext('2d');
-        if (!ctx) return reject(new Error('Canvas unavailable.'));
-        ctx.clearRect(0, 0, size, size);
-        const scale = Math.min(size / img.width, size / img.height);
-        const w = img.width * scale;
-        const h = img.height * scale;
-        ctx.drawImage(img, (size - w) / 2, (size - h) / 2, w, h);
-        resolve(canvas.toDataURL('image/png'));
+        const drawToDataUrl = (dim: number, mime: string, quality?: number): string => {
+          const canvas = document.createElement('canvas');
+          canvas.width = dim;
+          canvas.height = dim;
+          const ctx = canvas.getContext('2d');
+          if (!ctx) throw new Error('Canvas unavailable.');
+          ctx.clearRect(0, 0, dim, dim);
+          const scale = Math.min(dim / img.width, dim / img.height);
+          const w = img.width * scale;
+          const h = img.height * scale;
+          ctx.drawImage(img, (dim - w) / 2, (dim - h) / 2, w, h);
+          return canvas.toDataURL(mime, quality);
+        };
+        try {
+          const attempts: Array<() => string> = [
+            () => drawToDataUrl(size, 'image/png'),
+            () => drawToDataUrl(144, 'image/png'),
+            () => drawToDataUrl(192, 'image/webp', 0.88),
+            () => drawToDataUrl(160, 'image/webp', 0.82),
+            () => drawToDataUrl(128, 'image/webp', 0.78),
+            () => drawToDataUrl(128, 'image/jpeg', 0.82),
+          ];
+          let chosen = attempts[0]();
+          for (const attempt of attempts) {
+            const candidate = attempt();
+            if (candidate.startsWith('data:image/') && candidate.length <= 38_000) {
+              chosen = candidate;
+              break;
+            }
+            if (candidate.length < chosen.length) chosen = candidate;
+          }
+          resolve(chosen);
+        } catch (err) {
+          reject(err instanceof Error ? err : new Error('Failed to process icon image.'));
+        }
       };
       img.src = String(reader.result);
     };
@@ -192,8 +216,6 @@ export const CreateAppWizard: React.FC = () => {
       return {
         ...prev,
         permissions: next,
-        pushNotificationsEnabled:
-          id === 'notifications' ? !exists : prev.pushNotificationsEnabled,
       };
     });
   };

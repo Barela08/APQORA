@@ -25,27 +25,42 @@ function sanitizeKotlinString(value: string): string {
   return value.replace(/\\/g, '\\\\').replace(/"/g, '\\"').replace(/\n/g, '\\n').replace(/\r/g, '');
 }
 
-function extractValidPngBuffer(iconDataUrl: string | null | undefined): Buffer | null {
-  if (!iconDataUrl || !iconDataUrl.startsWith('data:image/png;base64,')) return null;
-  const base64Data = iconDataUrl.split(',')[1];
+interface ExtractedIconAsset {
+  buffer: Buffer;
+  ext: 'png' | 'jpg' | 'webp';
+}
+
+function extractValidIconAsset(iconDataUrl: string | null | undefined): ExtractedIconAsset | null {
+  if (!iconDataUrl || typeof iconDataUrl !== 'string') return null;
+  const match = /^data:image\/(png|jpeg|jpg|webp);base64,([A-Za-z0-9+/=\s]+)$/i.exec(iconDataUrl.trim());
+  if (!match) return null;
+  const mimeSub = match[1].toLowerCase();
+  const base64Data = match[2].replace(/\s+/g, '');
   if (!base64Data || base64Data.length < 16 || base64Data.length >= 2_500_000) return null;
   try {
     const buf = Buffer.from(base64Data, 'base64');
+    if (buf.length < 16) return null;
     // PNG magic bytes: 89 50 4E 47 0D 0A 1A 0A
     if (
-      buf.length < 24 ||
-      buf[0] !== 0x89 ||
-      buf[1] !== 0x50 ||
-      buf[2] !== 0x4e ||
-      buf[3] !== 0x47 ||
-      buf[4] !== 0x0d ||
-      buf[5] !== 0x0a ||
-      buf[6] !== 0x1a ||
-      buf[7] !== 0x0a
+      (mimeSub === 'png') &&
+      buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47 &&
+      buf[4] === 0x0d && buf[5] === 0x0a && buf[6] === 0x1a && buf[7] === 0x0a
     ) {
-      return null;
+      return { buffer: buf, ext: 'png' };
     }
-    return buf;
+    // JPEG magic bytes: FF D8 FF
+    if ((mimeSub === 'jpeg' || mimeSub === 'jpg') && buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) {
+      return { buffer: buf, ext: 'jpg' };
+    }
+    // WebP magic bytes: RIFF....WEBP
+    if (
+      mimeSub === 'webp' &&
+      buf.subarray(0, 4).toString('ascii') === 'RIFF' &&
+      buf.subarray(8, 12).toString('ascii') === 'WEBP'
+    ) {
+      return { buffer: buf, ext: 'webp' };
+    }
+    return null;
   } catch {
     return null;
   }
@@ -53,18 +68,39 @@ function extractValidPngBuffer(iconDataUrl: string | null | undefined): Buffer |
 
 function buildManifestXml(config: AppConfig): string {
   const selectedDefs = PERMISSION_CATALOG.filter((p) => config.permissions.includes(p.id));
-  const permissionLines = selectedDefs
-    .map((p) => {
-      if (p.id === 'file_access') {
-        return `    <uses-permission android:name="${p.androidPermission}" android:maxSdkVersion="32" />`;
-      }
-      return `    <uses-permission android:name="${p.androidPermission}" />`;
-    })
-    .join('\n');
+  const permSet = new Set<string>();
+  const permissionLines: string[] = [];
+
+  const addPerm = (name: string, extraAttrs = '') => {
+    const key = `${name}|${extraAttrs}`;
+    if (permSet.has(key)) return;
+    permSet.add(key);
+    permissionLines.push(`    <uses-permission android:name="${name}"${extraAttrs ? ' ' + extraAttrs : ''} />`);
+  };
+
+  for (const p of selectedDefs) {
+    if (p.id === 'file_access') {
+      addPerm(p.androidPermission, 'android:maxSdkVersion="32"');
+    } else if (p.id === 'location') {
+      addPerm('android.permission.ACCESS_FINE_LOCATION');
+      addPerm('android.permission.ACCESS_COARSE_LOCATION');
+    } else if (p.id === 'media_access') {
+      addPerm('android.permission.READ_MEDIA_IMAGES');
+      addPerm('android.permission.READ_MEDIA_VIDEO');
+      addPerm('android.permission.READ_MEDIA_AUDIO');
+      addPerm('android.permission.READ_EXTERNAL_STORAGE', 'android:maxSdkVersion="32"');
+    } else if (p.id === 'microphone') {
+      addPerm('android.permission.RECORD_AUDIO');
+      addPerm('android.permission.MODIFY_AUDIO_SETTINGS');
+    } else {
+      addPerm(p.androidPermission);
+    }
+  }
 
   const hardwareFeatures: string[] = [];
   if (config.permissions.includes('camera')) {
     hardwareFeatures.push('    <uses-feature android:name="android.hardware.camera" android:required="false" />');
+    hardwareFeatures.push('    <uses-feature android:name="android.hardware.camera.autofocus" android:required="false" />');
   }
   if (config.permissions.includes('microphone')) {
     hardwareFeatures.push('    <uses-feature android:name="android.hardware.microphone" android:required="false" />');
@@ -93,6 +129,9 @@ function buildManifestXml(config: AppConfig): string {
             </intent-filter>`
       : '';
 
+  const hasCustomIcon = extractValidIconAsset(config.iconDataUrl) !== null;
+  const notifIconRef = hasCustomIcon ? '@drawable/apqora_custom_icon' : '@drawable/ic_launcher_foreground';
+
   const fcmService = config.pushNotificationsEnabled
     ? `
         <service
@@ -104,31 +143,40 @@ function buildManifestXml(config: AppConfig): string {
         </service>`
     : '';
 
-  const hasCustomPngIcon = extractValidPngBuffer(config.iconDataUrl) !== null;
-  const iconRef = hasCustomPngIcon ? '@drawable/apqora_custom_icon' : '@drawable/ic_launcher_foreground';
+  const notifMetaData = `
+        <meta-data
+            android:name="com.google.firebase.messaging.default_notification_icon"
+            android:resource="${notifIconRef}" />
+        <meta-data
+            android:name="com.google.firebase.messaging.default_notification_color"
+            android:resource="@color/apqora_accent" />`;
+
+  const allowCleartext = config.websiteUrl.trim().toLowerCase().startsWith('http://');
 
   return `<?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
-${permissionLines}
+${permissionLines.join('\n')}
 ${hardwareFeatures.length > 0 ? '\n' + hardwareFeatures.join('\n') : ''}
 
     <application
         android:allowBackup="false"
-        android:icon="${iconRef}"
+        android:hardwareAccelerated="true"
+        android:icon="@mipmap/ic_launcher"
         android:label="@string/app_name"
         android:networkSecurityConfig="@xml/network_security_config"
-        android:roundIcon="${iconRef}"
+        android:roundIcon="@mipmap/ic_launcher_round"
         android:supportsRtl="true"
         android:theme="@style/Theme.ApqoraApp"
-        android:usesCleartextTraffic="false">
+        android:usesCleartextTraffic="${allowCleartext}">
 
         <activity
             android:name=".MainActivity"
-            android:configChanges="orientation|screenSize|keyboardHidden|uiMode"
+            android:configChanges="orientation|screenSize|smallestScreenSize|keyboard|keyboardHidden|uiMode|locale|layoutDirection"
             android:exported="true"
             android:launchMode="singleTop"
-            android:screenOrientation="${orientationAttr}">
+            android:screenOrientation="${orientationAttr}"
+            android:windowSoftInputMode="adjustResize">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
@@ -143,7 +191,7 @@ ${hardwareFeatures.length > 0 ? '\n' + hardwareFeatures.join('\n') : ''}
             <meta-data
                 android:name="android.support.FILE_PROVIDER_PATHS"
                 android:resource="@xml/file_paths" />
-        </provider>${fcmService}
+        </provider>${notifMetaData}${fcmService}
     </application>
 </manifest>
 `;
@@ -158,6 +206,13 @@ function buildMainActivityKt(config: AppConfig): string {
       return config.websiteUrl;
     }
   })();
+  const primaryHost = (() => {
+    try {
+      return new URL(config.websiteUrl).hostname.toLowerCase().replace(/^www\./, '');
+    } catch {
+      return '';
+    }
+  })();
   const allowedOrigins = Array.from(
     new Set([primaryOrigin, ...config.allowedOrigins.filter(Boolean)])
   );
@@ -167,6 +222,8 @@ function buildMainActivityKt(config: AppConfig): string {
   const hasMic = config.permissions.includes('microphone');
   const hasLocation = config.permissions.includes('location');
   const hasNotifications = config.permissions.includes('notifications');
+  const hasMediaAccess = config.permissions.includes('media_access');
+  const hasFileAccess = config.permissions.includes('file_access');
 
   return `package ${pkg}
 
@@ -184,6 +241,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Environment
 import android.view.View
+import android.webkit.CookieManager
 import android.webkit.GeolocationPermissions
 import android.webkit.PermissionRequest
 import android.webkit.SslErrorHandler
@@ -215,6 +273,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var swipeRefresh: SwipeRefreshLayout
 
     private val startUrl = "${sanitizeKotlinString(config.websiteUrl)}"
+    private val primaryApexHost = "${sanitizeKotlinString(primaryHost)}"
     private val allowedOrigins = setOf(
 ${originsKotlin}
     )
@@ -228,16 +287,18 @@ ${originsKotlin}
         ActivityResultContracts.StartActivityForResult()
     ) { result ->
         val uris = WebChromeClient.FileChooserParams.parseResult(result.resultCode, result.data)
+            ?: result.data?.data?.let { arrayOf(it) }
         filePathCallback?.onReceiveValue(uris)
         filePathCallback = null
     }
 
     private val runtimePermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
-    ) { grants ->
+    ) {
         pendingGeoCallback?.let { cb ->
-            val granted = grants[Manifest.permission.ACCESS_FINE_LOCATION] == true
-            cb.invoke(pendingGeoOrigin, granted, false)
+            val granted = hasPermission(Manifest.permission.ACCESS_FINE_LOCATION) ||
+                hasPermission(Manifest.permission.ACCESS_COARSE_LOCATION)
+            cb.invoke(pendingGeoOrigin, granted, granted)
             pendingGeoCallback = null
             pendingGeoOrigin = null
         }
@@ -251,7 +312,9 @@ ${originsKotlin}
                         if (${hasMic} && hasPermission(Manifest.permission.RECORD_AUDIO)) allowed.add(res)
                 }
             }
-            if (allowed.isNotEmpty()) req.grant(allowed.toTypedArray()) else req.deny()
+            runOnUiThread {
+                if (allowed.isNotEmpty()) req.grant(allowed.toTypedArray()) else req.deny()
+            }
             pendingWebPermissionRequest = null
         }
     }
@@ -267,40 +330,78 @@ ${originsKotlin}
 
         swipeRefresh.isEnabled = ${config.pullToRefreshEnabled}
         swipeRefresh.setOnRefreshListener {
-            if (isOnline()) webView.reload() else showOfflineScreen()
+            val current = webView.url ?: ""
+            if (current.startsWith("file:///android_asset/offline.html")) {
+                webView.loadUrl(startUrl)
+            } else {
+                webView.reload()
+            }
         }
 
         configureWebView()
         setupBackNavigation()
-        maybeRequestNotificationPermission()
+        requestAllStartupPermissions()
 
         val initialUri = intent?.data?.toString()
-        val launchUrl = if (initialUri != null && isAllowedOrigin(initialUri)) initialUri else startUrl
-        if (isOnline()) webView.loadUrl(launchUrl) else showOfflineScreen()
+        val launchUrl = if (initialUri != null && isAllowedNavigationUrl(initialUri)) initialUri else startUrl
+        if (savedInstanceState == null) {
+            webView.loadUrl(launchUrl)
+        } else {
+            webView.restoreState(savedInstanceState)
+        }
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        webView.saveState(outState)
+    }
+
+    override fun onPause() {
+        super.onPause()
+        CookieManager.getInstance().flush()
+    }
+
+    override fun onDestroy() {
+        CookieManager.getInstance().flush()
+        webView.destroy()
+        super.onDestroy()
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         val uri = intent.data?.toString()
-        if (uri != null && isAllowedOrigin(uri)) {
+        if (uri != null && isAllowedNavigationUrl(uri)) {
             webView.loadUrl(uri)
         }
     }
 
     private fun configureWebView() {
+        val cookieManager = CookieManager.getInstance()
+        cookieManager.setAcceptCookie(true)
+        cookieManager.setAcceptThirdPartyCookies(webView, true)
+
         webView.settings.apply {
             javaScriptEnabled = true
             domStorageEnabled = true
             databaseEnabled = true
+            cacheMode = WebSettings.LOAD_DEFAULT
+            useWideViewPort = true
+            loadWithOverviewMode = true
+            javaScriptCanOpenWindowsAutomatically = true
+            setSupportZoom(false)
+            builtInZoomControls = false
+            displayZoomControls = false
+            textZoom = 100
             allowFileAccess = false
-            allowContentAccess = ${config.fileUploadEnabled}
+            allowContentAccess = true
             setSupportMultipleWindows(false)
             mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
             mediaPlaybackRequiresUserGesture = false
-            userAgentString = "\${userAgentString} APQORA-Android/${sanitizeKotlinString(config.versionName)}"
+            val baseUa = userAgentString ?: ""
+            userAgentString = "\${baseUa.replace("; wv", "")} APQORA-Android/${sanitizeKotlinString(config.versionName)}".trim()
         }
 
-        // Origin-restricted native bridge
+        // Origin-restricted native bridge (exact allowedOrigins only)
         webView.addJavascriptInterface(
             ApqoraBridge(this, allowedOrigins, ${config.shareSheetEnabled}, ${config.permissions.includes('vibrate')}) {
                 webView.url
@@ -319,7 +420,7 @@ ${originsKotlin}
                         true
                     }
                 }
-                if (isAllowedOrigin(url)) return false
+                if (isAllowedNavigationUrl(url)) return false
                 return when ("${config.externalLinkHandling}") {
                     "block" -> {
                         Toast.makeText(this@MainActivity, "External link blocked by app policy.", Toast.LENGTH_SHORT).show()
@@ -345,13 +446,17 @@ ${originsKotlin}
 
             override fun onReceivedError(view: WebView?, request: WebResourceRequest?, error: WebResourceError?) {
                 if (request?.isForMainFrame == true) {
-                    showOfflineScreen()
+                    val code = error?.errorCode ?: return
+                    if (code != ERROR_UNKNOWN && code != ERROR_UNSUPPORTED_SCHEME) {
+                        showOfflineScreen()
+                    }
                 }
             }
 
             override fun onPageFinished(view: WebView?, url: String?) {
                 progressBar.visibility = View.GONE
                 swipeRefresh.isRefreshing = false
+                CookieManager.getInstance().flush()
             }
         }
 
@@ -374,38 +479,52 @@ ${originsKotlin}
                 filePathCallback?.onReceiveValue(null)
                 filePathCallback = callback
                 return try {
-                    val intent = params?.createIntent()
-                    if (intent == null) {
-                        filePathCallback = null
-                        return false
+                    val intent = params?.createIntent() ?: Intent(Intent.ACTION_GET_CONTENT).apply {
+                        addCategory(Intent.CATEGORY_OPENABLE)
+                        type = "*/*"
                     }
                     fileChooserLauncher.launch(intent)
                     true
                 } catch (_: Exception) {
-                    filePathCallback = null
-                    false
+                    try {
+                        val fallback = Intent(Intent.ACTION_GET_CONTENT).apply {
+                            addCategory(Intent.CATEGORY_OPENABLE)
+                            type = "*/*"
+                        }
+                        fileChooserLauncher.launch(Intent.createChooser(fallback, "Select file"))
+                        true
+                    } catch (_: Exception) {
+                        filePathCallback = null
+                        false
+                    }
                 }
             }
 
             override fun onGeolocationPermissionsShowPrompt(origin: String?, callback: GeolocationPermissions.Callback?) {
-                if (!${hasLocation} || origin == null || !isAllowedOrigin(origin)) {
+                if (!${hasLocation} || origin == null || !isAllowedNavigationUrl(origin)) {
                     callback?.invoke(origin, false, false)
                     return
                 }
-                if (hasPermission(Manifest.permission.ACCESS_FINE_LOCATION)) {
-                    callback?.invoke(origin, true, false)
+                if (hasPermission(Manifest.permission.ACCESS_FINE_LOCATION) ||
+                    hasPermission(Manifest.permission.ACCESS_COARSE_LOCATION)) {
+                    callback?.invoke(origin, true, true)
                 } else {
                     pendingGeoOrigin = origin
                     pendingGeoCallback = callback
-                    runtimePermissionLauncher.launch(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION))
+                    runtimePermissionLauncher.launch(
+                        arrayOf(
+                            Manifest.permission.ACCESS_FINE_LOCATION,
+                            Manifest.permission.ACCESS_COARSE_LOCATION
+                        )
+                    )
                 }
             }
 
             override fun onPermissionRequest(request: PermissionRequest?) {
                 val req = request ?: return
                 val origin = req.origin?.toString() ?: ""
-                if (!isAllowedOrigin(origin)) {
-                    req.deny()
+                if (!isAllowedNavigationUrl(origin)) {
+                    runOnUiThread { req.deny() }
                     return
                 }
                 val needed = mutableListOf<String>()
@@ -422,7 +541,9 @@ ${originsKotlin}
                         (r == PermissionRequest.RESOURCE_VIDEO_CAPTURE && ${hasCamera} && hasPermission(Manifest.permission.CAMERA)) ||
                         (r == PermissionRequest.RESOURCE_AUDIO_CAPTURE && ${hasMic} && hasPermission(Manifest.permission.RECORD_AUDIO))
                     }
-                    if (granted.isNotEmpty()) req.grant(granted.toTypedArray()) else req.deny()
+                    runOnUiThread {
+                        if (granted.isNotEmpty()) req.grant(granted.toTypedArray()) else req.deny()
+                    }
                 } else {
                     pendingWebPermissionRequest = req
                     runtimePermissionLauncher.launch(needed.toTypedArray())
@@ -432,20 +553,27 @@ ${originsKotlin}
 
         if (${config.fileDownloadEnabled}) {
             webView.setDownloadListener { url, userAgent, contentDisposition, mimeType, _ ->
-                if (!isAllowedOrigin(url) && !url.startsWith("https://")) return@setDownloadListener
-                val req = DownloadManager.Request(Uri.parse(url)).apply {
-                    setMimeType(mimeType)
-                    addRequestHeader("User-Agent", userAgent)
-                    setTitle(URLUtil.guessFileName(url, contentDisposition, mimeType))
-                    setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
-                    setDestinationInExternalPublicDir(
-                        Environment.DIRECTORY_DOWNLOADS,
-                        URLUtil.guessFileName(url, contentDisposition, mimeType)
-                    )
+                if (!url.startsWith("https://") && !url.startsWith("http://")) return@setDownloadListener
+                try {
+                    val filename = URLUtil.guessFileName(url, contentDisposition, mimeType)
+                    val req = DownloadManager.Request(Uri.parse(url)).apply {
+                        setMimeType(mimeType)
+                        addRequestHeader("User-Agent", userAgent)
+                        CookieManager.getInstance().getCookie(url)?.let { addRequestHeader("Cookie", it) }
+                        setTitle(filename)
+                        setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
+                        setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, filename)
+                    }
+                    val dm = getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
+                    dm.enqueue(req)
+                    Toast.makeText(this, "Downloading file…", Toast.LENGTH_SHORT).show()
+                } catch (_: Exception) {
+                    try {
+                        startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+                    } catch (_: Exception) {
+                        Toast.makeText(this, "Unable to download file.", Toast.LENGTH_SHORT).show()
+                    }
                 }
-                val dm = getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
-                dm.enqueue(req)
-                Toast.makeText(this, "Downloading file…", Toast.LENGTH_SHORT).show()
             }
         }
     }
@@ -477,11 +605,56 @@ ${originsKotlin}
         })
     }
 
-    private fun maybeRequestNotificationPermission() {
+    /**
+     * Prompts for ALL enabled runtime permissions upfront on first launch.
+     */
+    private fun requestAllStartupPermissions() {
+        val prefs = getSharedPreferences("apqora_prefs", Context.MODE_PRIVATE)
+        if (prefs.getBoolean("startup_perms_requested_v1", false)) return
+
+        val toRequest = linkedSetOf<String>()
+        if (${hasCamera} && !hasPermission(Manifest.permission.CAMERA)) {
+            toRequest.add(Manifest.permission.CAMERA)
+        }
+        if (${hasMic} && !hasPermission(Manifest.permission.RECORD_AUDIO)) {
+            toRequest.add(Manifest.permission.RECORD_AUDIO)
+        }
+        if (${hasLocation}) {
+            if (!hasPermission(Manifest.permission.ACCESS_FINE_LOCATION)) {
+                toRequest.add(Manifest.permission.ACCESS_FINE_LOCATION)
+            }
+            if (!hasPermission(Manifest.permission.ACCESS_COARSE_LOCATION)) {
+                toRequest.add(Manifest.permission.ACCESS_COARSE_LOCATION)
+            }
+        }
         if (${hasNotifications} && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             if (!hasPermission(Manifest.permission.POST_NOTIFICATIONS)) {
-                runtimePermissionLauncher.launch(arrayOf(Manifest.permission.POST_NOTIFICATIONS))
+                toRequest.add(Manifest.permission.POST_NOTIFICATIONS)
             }
+        }
+        if (${hasMediaAccess}) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                if (!hasPermission(Manifest.permission.READ_MEDIA_IMAGES)) {
+                    toRequest.add(Manifest.permission.READ_MEDIA_IMAGES)
+                }
+                if (!hasPermission(Manifest.permission.READ_MEDIA_VIDEO)) {
+                    toRequest.add(Manifest.permission.READ_MEDIA_VIDEO)
+                }
+                if (!hasPermission(Manifest.permission.READ_MEDIA_AUDIO)) {
+                    toRequest.add(Manifest.permission.READ_MEDIA_AUDIO)
+                }
+            } else if (!hasPermission(Manifest.permission.READ_EXTERNAL_STORAGE)) {
+                toRequest.add(Manifest.permission.READ_EXTERNAL_STORAGE)
+            }
+        } else if (${hasFileAccess} && Build.VERSION.SDK_INT <= Build.VERSION_CODES.S_V2) {
+            if (!hasPermission(Manifest.permission.READ_EXTERNAL_STORAGE)) {
+                toRequest.add(Manifest.permission.READ_EXTERNAL_STORAGE)
+            }
+        }
+
+        prefs.edit().putBoolean("startup_perms_requested_v1", true).apply()
+        if (toRequest.isNotEmpty()) {
+            runtimePermissionLauncher.launch(toRequest.toTypedArray())
         }
     }
 
@@ -495,6 +668,21 @@ ${originsKotlin}
         }
     }
 
+    private fun isAllowedNavigationUrl(url: String): Boolean {
+        if (isAllowedOrigin(url)) return true
+        return try {
+            val uri = Uri.parse(url)
+            val host = uri.host?.lowercase() ?: return false
+            if (primaryApexHost.isNotEmpty() && (host == primaryApexHost || host.endsWith(".\$primaryApexHost"))) {
+                return uri.scheme == "https" || uri.scheme == "http"
+            }
+            false
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    @Suppress("unused")
     private fun isOnline(): Boolean {
         val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
         val network = cm.activeNetwork ?: return false
@@ -580,12 +768,14 @@ class ApqoraBridge(
 `;
 }
 
-function buildFcmServiceKt(pkg: string): string {
+function buildFcmServiceKt(pkg: string, hasCustomIcon: boolean): string {
+  const iconRes = hasCustomIcon ? 'R.drawable.apqora_custom_icon' : 'R.drawable.ic_launcher_foreground';
   return `package ${pkg}
 
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.content.Context
+import android.graphics.BitmapFactory
 import android.os.Build
 import androidx.core.app.NotificationCompat
 import com.google.firebase.messaging.FirebaseMessagingService
@@ -608,14 +798,22 @@ class ApqoraMessagingService : FirebaseMessagingService() {
             manager.createNotificationChannel(channel)
         }
 
-        val notification = NotificationCompat.Builder(this, channelId)
-            .setSmallIcon(R.drawable.ic_launcher_foreground)
+        val largeIcon = try {
+            BitmapFactory.decodeResource(resources, ${iconRes})
+        } catch (_: Exception) {
+            null
+        }
+
+        val builder = NotificationCompat.Builder(this, channelId)
+            .setSmallIcon(${iconRes})
             .setContentTitle(title)
             .setContentText(body)
             .setAutoCancel(true)
-            .build()
+        if (largeIcon != null) {
+            builder.setLargeIcon(largeIcon)
+        }
 
-        manager.notify(System.currentTimeMillis().toInt(), notification)
+        manager.notify(System.currentTimeMillis().toInt(), builder.build())
     }
 }
 `;
@@ -764,9 +962,16 @@ dependencies {
     }
 }
 `,
-    'app/proguard-rules.pro': `-keepclassmembers class ${config.packageName}.ApqoraBridge {
+    'app/proguard-rules.pro': `-keep class ${config.packageName}.MainActivity { *; }
+-keep class ${config.packageName}.ApqoraBridge { *; }
+-keepclassmembers class ${config.packageName}.ApqoraBridge {
     @android.webkit.JavascriptInterface <methods>;
 }
+-keepattributes *Annotation*,JavascriptInterface
+-keepclassmembers class * {
+    @android.webkit.JavascriptInterface <methods>;
+}
+-keep class androidx.swiperefreshlayout.widget.SwipeRefreshLayout { *; }
 `,
     'app/src/main/AndroidManifest.xml': buildManifestXml(config),
     [`app/src/main/java/${pkgPath}/MainActivity.kt`]: buildMainActivityKt(config),
@@ -824,12 +1029,12 @@ dependencies {
 `,
     'app/src/main/res/xml/network_security_config.xml': `<?xml version="1.0" encoding="utf-8"?>
 <network-security-config>
-    <base-config cleartextTrafficPermitted="false">
+    <base-config cleartextTrafficPermitted="${config.websiteUrl.trim().toLowerCase().startsWith('http://')}">
         <trust-anchors>
             <certificates src="system" />
         </trust-anchors>
     </base-config>
-    <domain-config cleartextTrafficPermitted="false">
+    <domain-config cleartextTrafficPermitted="${config.websiteUrl.trim().toLowerCase().startsWith('http://')}">
         <domain includeSubdomains="true">${escapeXml(primaryHost)}</domain>
     </domain-config>
 </network-security-config>
@@ -940,7 +1145,10 @@ Place your \`google-services.json\` inside \`app/\` and apply the \`com.google.g
   };
 
   if (config.pushNotificationsEnabled) {
-    files[`app/src/main/java/${pkgPath}/ApqoraMessagingService.kt`] = buildFcmServiceKt(config.packageName);
+    files[`app/src/main/java/${pkgPath}/ApqoraMessagingService.kt`] = buildFcmServiceKt(
+      config.packageName,
+      extractValidIconAsset(config.iconDataUrl) !== null
+    );
     logs.push(logEntry('info', 'configure', 'Included ApqoraMessagingService.kt for Firebase Cloud Messaging.'));
   }
 
@@ -948,13 +1156,45 @@ Place your \`google-services.json\` inside \`app/\` and apply the \`com.google.g
     root.file(filePath, content);
   }
 
-  // Embed user-uploaded app icon if supplied as valid PNG data URL
-  const customPngBuffer = extractValidPngBuffer(config.iconDataUrl);
-  if (customPngBuffer) {
-    root.file('app/src/main/res/drawable-nodpi/apqora_custom_icon.png', customPngBuffer);
-    logs.push(logEntry('info', 'branding', 'Embedded validated PNG app icon into res/drawable-nodpi/.'));
-  } else if (config.iconDataUrl) {
-    logs.push(logEntry('warn', 'branding', 'Uploaded icon skipped (must be a valid PNG data URL); using default vector launcher icon.'));
+  // Embed user-uploaded app logo (PNG / JPEG / WebP) as adaptive + legacy launcher icons
+  const customIcon = extractValidIconAsset(config.iconDataUrl);
+  if (customIcon) {
+    root.file(`app/src/main/res/drawable-nodpi/apqora_custom_icon.${customIcon.ext}`, customIcon.buffer);
+    root.file(`app/src/main/res/mipmap-nodpi/ic_launcher.${customIcon.ext}`, customIcon.buffer);
+    root.file(`app/src/main/res/mipmap-nodpi/ic_launcher_round.${customIcon.ext}`, customIcon.buffer);
+    const adaptiveXml = `<?xml version="1.0" encoding="utf-8"?>
+<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+    <background android:drawable="@color/apqora_splash_bg" />
+    <foreground>
+        <inset android:drawable="@drawable/apqora_custom_icon" android:inset="16%" />
+    </foreground>
+</adaptive-icon>
+`;
+    root.file('app/src/main/res/mipmap-anydpi-v26/ic_launcher.xml', adaptiveXml);
+    root.file('app/src/main/res/mipmap-anydpi-v26/ic_launcher_round.xml', adaptiveXml);
+    logs.push(logEntry('info', 'branding', `Embedded uploaded ${customIcon.ext.toUpperCase()} app logo as adaptive + legacy launcher icons.`));
+  } else {
+    const defaultAdaptiveXml = `<?xml version="1.0" encoding="utf-8"?>
+<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+    <background android:drawable="@color/apqora_splash_bg" />
+    <foreground android:drawable="@drawable/ic_launcher_foreground" />
+</adaptive-icon>
+`;
+    root.file('app/src/main/res/mipmap-anydpi-v26/ic_launcher.xml', defaultAdaptiveXml);
+    root.file('app/src/main/res/mipmap-anydpi-v26/ic_launcher_round.xml', defaultAdaptiveXml);
+    root.file('app/src/main/res/mipmap-anydpi/ic_launcher.xml', `<?xml version="1.0" encoding="utf-8"?>
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:drawable="@drawable/ic_launcher_foreground" />
+</layer-list>
+`);
+    root.file('app/src/main/res/mipmap-anydpi/ic_launcher_round.xml', `<?xml version="1.0" encoding="utf-8"?>
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:drawable="@drawable/ic_launcher_foreground" />
+</layer-list>
+`);
+    if (config.iconDataUrl) {
+      logs.push(logEntry('warn', 'branding', 'Uploaded icon skipped (must be a valid PNG/JPEG/WebP data URL); using default vector launcher icon.'));
+    }
   }
 
   logs.push(logEntry('info', 'manifest', `Applied ${config.permissions.length} explicit Android permission(s).`));
