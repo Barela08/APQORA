@@ -557,6 +557,29 @@ async function resolvePipelineId(buildId: string, cfg: CircleCiConfig): Promise<
   return null;
 }
 
+export type NormalizedCircleCiJobState = 'queued' | 'building' | 'completed' | 'cancelled' | 'failed';
+
+const CCI_FAILED_STATUSES = new Set([
+  'failed',
+  'failing',
+  'timedout',
+  'infrastructure_fail',
+  'error',
+  'terminated-unknown',
+  'unauthorized',
+  'not_found',
+]);
+
+export function classifyCircleCiJobStatus(rawStatus: string | undefined | null): NormalizedCircleCiJobState {
+  const st = String(rawStatus || '').trim().toLowerCase();
+  if (st === 'success') return 'completed';
+  if (st === 'running') return 'building';
+  if (st === 'canceled' || st === 'cancelled') return 'cancelled';
+  if (CCI_FAILED_STATUSES.has(st)) return 'failed';
+  // Includes: queued, blocked, not_run, not_running, pending, on_hold, created, scheduled, initializing, waiting, retried
+  return 'queued';
+}
+
 export async function pollCircleCiBuild(
   buildId: string,
   pipelineIdHint?: string | null
@@ -625,7 +648,8 @@ export async function pollCircleCiBuild(
   }
 
   const st = String(job.status || '').toLowerCase();
-  if (st === 'queued' || st === 'blocked' || st === 'not_run') {
+  const jobState = classifyCircleCiJobStatus(st);
+  if (jobState === 'queued') {
     return {
       status: 'queued',
       progress: 12,
@@ -635,7 +659,7 @@ export async function pollCircleCiBuild(
     };
   }
 
-  if (st === 'running') {
+  if (jobState === 'building') {
     const startedMs = job.started_at ? Date.parse(job.started_at) : Date.now();
     let steps: Array<{ name?: string; actions?: Array<{ status?: string }> }> = [];
     try {
@@ -661,7 +685,7 @@ export async function pollCircleCiBuild(
     };
   }
 
-  if (st === 'canceled' || st === 'cancelled') {
+  if (jobState === 'cancelled') {
     return {
       status: 'cancelled',
       progress: 0,
@@ -671,14 +695,16 @@ export async function pollCircleCiBuild(
     };
   }
 
-  if (st !== 'success') {
-    let reason = 'APK compilation failed. Please retry the build.';
+  if (jobState === 'failed') {
+    let reason = `APK compilation failed (status: ${st || 'unknown'}). Please retry the build.`;
     try {
       const v1Res = await fetch(`https://circleci.com/api/v1.1/project/${cfg.projectSlug}/${job.job_number}`, {
         headers: cciHeaders(cfg.token),
       });
       if (v1Res.ok) {
         const v1Json = (await v1Res.json()) as {
+          status?: string;
+          messages?: Array<{ message?: string }>;
           steps?: Array<{
             name?: string;
             actions?: Array<{ status?: string; exit_code?: number; output_url?: string }>;
@@ -721,10 +747,19 @@ export async function pollCircleCiBuild(
           const codeHint =
             typeof failedAction?.exit_code === 'number' ? ` (exit ${failedAction.exit_code})` : '';
           reason = `Build failed at "${failedStep.name}"${codeHint}${detail}`;
+        } else if (v1Json.messages?.length) {
+          const msg = v1Json.messages
+            .map((m) => String(m.message || '').trim())
+            .filter(Boolean)
+            .join(' | ')
+            .replace(/https?:\/\/\S+/g, '')
+            .replace(/circleci|github/gi, 'builder')
+            .slice(0, 260);
+          if (msg) reason = `APK compilation failed: ${msg}`;
         }
       }
     } catch {
-      // fall back to generic message
+      // fall back to status message
     }
     return {
       status: 'failed',

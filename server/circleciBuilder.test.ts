@@ -5,6 +5,7 @@ import zlib from 'node:zlib';
 import {
   CCI_PARAM_CHUNK_SIZE,
   CCI_PARAM_MAX_CHUNKS,
+  classifyCircleCiJobStatus,
   computeCircleCiProgress,
   fetchCircleCiArtifact,
   getCircleCiConfig,
@@ -180,4 +181,17 @@ test('fetchCircleCiArtifact strips Authorization on multi-hop redirect to extern
   assert.equal(seen[0].auth, 'Bearer CCIPAT_secret_12345');
   assert.equal(seen[1].auth, 'Bearer CCIPAT_secret_12345');
   assert.equal(seen[2].auth, undefined);
+});
+
+test('classifyCircleCiJobStatus treats pre-run states as queued and only real errors as failed', () => {
+  for (const s of ['queued', 'blocked', 'not_run', 'not_running', 'pending', 'on_hold', 'created', 'scheduled', 'initializing', 'waiting', 'retried', '']) {
+    assert.equal(classifyCircleCiJobStatus(s), 'queued', `expected queued for ${s}`);
+  }
+  assert.equal(classifyCircleCiJobStatus('running'), 'building');
+  assert.equal(classifyCircleCiJobStatus('success'), 'completed');
+  assert.equal(classifyCircleCiJobStatus('canceled'), 'cancelled');
+  assert.equal(classifyCircleCiJobStatus('cancelled'), 'cancelled');
+  for (const s of ['failed', 'failing', 'timedout', 'infrastructure_fail', 'error', 'terminated-unknown', 'unauthorized', 'not_found']) {
+    assert.equal(classifyCircleCiJobStatus(s), 'failed', `expected failed for ${s}`);
+  }
 });
