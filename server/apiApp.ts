@@ -177,6 +177,7 @@ const PERMISSION_KEYS = [
   'camera',
   'microphone',
   'location',
+  'contacts',
   'notifications',
   'file_access',
   'media_access',

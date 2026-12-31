@@ -28,6 +28,7 @@ export type PermissionKey =
   | 'camera'
   | 'microphone'
   | 'location'
+  | 'contacts'
   | 'notifications'
   | 'file_access'
   | 'media_access'
@@ -427,6 +428,15 @@ export const PERMISSION_CATALOG: PermissionDefinition[] = [
     whyNeeded: 'Requested at runtime only when your website calls navigator.geolocation.',
     requiresRuntime: true,
     category: 'hardware',
+  },
+  {
+    id: 'contacts',
+    androidPermission: 'android.permission.READ_CONTACTS',
+    label: 'Contacts Access',
+    description: 'Allows messaging and chat apps to read device contacts for finding friends.',
+    whyNeeded: 'Requested on first launch so users can connect with contacts inside the app.',
+    requiresRuntime: true,
+    category: 'system',
   },
   {
     id: 'notifications',

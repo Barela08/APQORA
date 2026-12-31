@@ -26,7 +26,7 @@ const baseConfig: AppConfig = {
   splashDurationMs: 1200,
   splashTagline: 'Secure Chat',
   iconDataUrl: TINY_PNG_DATA_URL,
-  permissions: ['internet', 'network_state', 'camera', 'microphone', 'location', 'notifications', 'media_access'],
+  permissions: ['internet', 'network_state', 'camera', 'microphone', 'location', 'contacts', 'notifications', 'media_access'],
   externalLinkHandling: 'system_browser',
   backButtonBehavior: 'history_then_exit',
   fileUploadEnabled: true,
@@ -75,6 +75,7 @@ test('generateAndroidProjectZip configures startup permissions, CookieManager, a
     assert.match(manifest, /android:icon="@mipmap\/ic_launcher"/);
     assert.match(manifest, /ACCESS_FINE_LOCATION/);
     assert.match(manifest, /ACCESS_COARSE_LOCATION/);
+    assert.match(manifest, /READ_CONTACTS/);
     assert.match(manifest, /READ_MEDIA_IMAGES/);
     assert.match(manifest, /READ_MEDIA_VIDEO/);
     assert.match(manifest, /READ_MEDIA_AUDIO/);
@@ -89,6 +90,7 @@ test('generateAndroidProjectZip configures startup permissions, CookieManager, a
     assert.match(mainKt, /CookieManager\.getInstance\(\)/);
     assert.match(mainKt, /setAcceptThirdPartyCookies/);
     assert.match(mainKt, /requestAllStartupPermissions\(\)/);
+    assert.match(mainKt, /Manifest\.permission\.READ_CONTACTS/);
     assert.match(mainKt, /cb\.invoke\(pendingGeoOrigin, granted, granted\)/);
     assert.match(mainKt, /callback\?\.invoke\(origin, true, true\)/);
     assert.match(mainKt, /runOnUiThread/);
@@ -107,6 +109,8 @@ test('generateAndroidProjectZip configures startup permissions, CookieManager, a
     assert.match(bridgeKt, /fun getPermissionState/);
     assert.match(bridgeKt, /fun requestPermission/);
     assert.match(bridgeKt, /fun showNotification/);
+    assert.match(bridgeKt, /fun getContacts/);
+    assert.match(bridgeKt, /READ_CONTACTS/);
     assert.match(bridgeKt, /R\.drawable\.apqora_custom_icon/);
     assert.match(bridgeKt, /setLargeIcon/);
 
