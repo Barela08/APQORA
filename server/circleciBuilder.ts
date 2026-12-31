@@ -396,6 +396,36 @@ export async function fetchCircleCiArtifact(
   throw new Error('Too many redirects while downloading APK artifact.');
 }
 
+export function buildCircleCiArtifactsUrl(projectSlug: string, jobNumber: number, apiVersion: 'v2' | 'v1.1' = 'v2'): string {
+  return `https://circleci.com/api/${apiVersion}/project/${projectSlug}/${jobNumber}/artifacts`;
+}
+
+export async function listCircleCiJobArtifacts(
+  projectSlug: string,
+  jobNumber: number,
+  token: string,
+  fetchImpl: typeof fetch = fetch
+): Promise<Array<{ path: string; url: string }>> {
+  const v2Res = await fetchImpl(buildCircleCiArtifactsUrl(projectSlug, jobNumber, 'v2'), {
+    headers: cciHeaders(token),
+  });
+  if (v2Res.ok) {
+    const json = (await v2Res.json()) as { items?: Array<{ path: string; url: string }> };
+    return json.items || [];
+  }
+  if (v2Res.status === 404) {
+    const v1Res = await fetchImpl(buildCircleCiArtifactsUrl(projectSlug, jobNumber, 'v1.1'), {
+      headers: cciHeaders(token),
+    });
+    if (v1Res.ok) {
+      const arr = (await v1Res.json()) as Array<{ path: string; url: string }>;
+      return Array.isArray(arr) ? arr : [];
+    }
+    throw new Error(`Failed to list build artifacts (HTTP ${v1Res.status}).`);
+  }
+  throw new Error(`Failed to list build artifacts (HTTP ${v2Res.status}).`);
+}
+
 export async function downloadCircleCiArtifactByJob(
   jobNumber: number,
   cfg?: CircleCiConfig | null
@@ -408,15 +438,7 @@ export async function downloadCircleCiArtifactByJob(
     return cached.data;
   }
 
-  const artUrl = `https://circleci.com/api/v2/project/${activeCfg.projectSlug}/job/${jobNumber}/artifacts`;
-  const artRes = await fetch(artUrl, { headers: cciHeaders(activeCfg.token) });
-  if (!artRes.ok) {
-    throw new Error(`Failed to list build artifacts (HTTP ${artRes.status}).`);
-  }
-  const artJson = (await artRes.json()) as {
-    items?: Array<{ path: string; url: string }>;
-  };
-  const items = artJson.items || [];
+  const items = await listCircleCiJobArtifacts(activeCfg.projectSlug, jobNumber, activeCfg.token);
   const apkItem = items.find((i) => i.path.toLowerCase().endsWith('.apk'));
   if (!apkItem) {
     throw new Error('Compiled APK artifact was not found.');
@@ -519,15 +541,13 @@ async function matchesBuildId(
       headers: cciHeaders(cfg.token),
     });
     if (!jobRes.ok) return false;
-    const jobJson = (await jobRes.json()) as { items?: Array<{ job_number?: number }> };
-    const jobNum = jobJson.items?.[0]?.job_number;
+    const jobJson = (await jobRes.json()) as { items?: Array<{ name?: string; job_number?: number }> };
+    const job =
+      (jobJson.items || []).find((j) => j.name === 'compile-apk') || jobJson.items?.[0];
+    const jobNum = job?.job_number;
     if (!jobNum) return false;
-    const artRes = await fetch(`https://circleci.com/api/v2/project/${cfg.projectSlug}/job/${jobNum}/artifacts`, {
-      headers: cciHeaders(cfg.token),
-    });
-    if (!artRes.ok) return false;
-    const artJson = (await artRes.json()) as { items?: Array<{ path: string }> };
-    return (artJson.items || []).some((a) => a.path.includes(`/${buildId}/`));
+    const items = await listCircleCiJobArtifacts(cfg.projectSlug, jobNum, cfg.token);
+    return items.some((a) => a.path.includes(`/${buildId}/`));
   } catch {
     return false;
   }

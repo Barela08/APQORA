@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import zlib from 'node:zlib';
 import {
+  buildCircleCiArtifactsUrl,
   CCI_PARAM_CHUNK_SIZE,
   CCI_PARAM_MAX_CHUNKS,
   classifyCircleCiJobStatus,
@@ -10,6 +11,7 @@ import {
   fetchCircleCiArtifact,
   getCircleCiConfig,
   isCircleCiArtifactHost,
+  listCircleCiJobArtifacts,
   makeSignedCircleToken,
   makeSignedPipelineRef,
   parseSignedCircleToken,
@@ -194,4 +196,39 @@ test('classifyCircleCiJobStatus treats pre-run states as queued and only real er
   for (const s of ['failed', 'failing', 'timedout', 'infrastructure_fail', 'error', 'terminated-unknown', 'unauthorized', 'not_found']) {
     assert.equal(classifyCircleCiJobStatus(s), 'failed', `expected failed for ${s}`);
   }
+});
+
+test('buildCircleCiArtifactsUrl omits /job/ and listCircleCiJobArtifacts supports v1.1 fallback on 404', async () => {
+  assert.equal(
+    buildCircleCiArtifactsUrl('gh/Barela08/APQORA', 17, 'v2'),
+    'https://circleci.com/api/v2/project/gh/Barela08/APQORA/17/artifacts'
+  );
+  assert.equal(
+    buildCircleCiArtifactsUrl('gh/Barela08/APQORA', 17, 'v1.1'),
+    'https://circleci.com/api/v1.1/project/gh/Barela08/APQORA/17/artifacts'
+  );
+
+  // v2 success
+  const v2Items = await listCircleCiJobArtifacts('gh/Barela08/APQORA', 17, 'tok', async (url) => {
+    assert.equal(String(url), 'https://circleci.com/api/v2/project/gh/Barela08/APQORA/17/artifacts');
+    return new Response(JSON.stringify({ items: [{ path: 'apqora/bld_1/app.apk', url: 'https://output.circle-artifacts.com/app.apk' }] }), {
+      status: 200,
+    });
+  });
+  assert.equal(v2Items.length, 1);
+  assert.equal(v2Items[0].path, 'apqora/bld_1/app.apk');
+
+  // v2 404 -> v1.1 array fallback
+  const calls: string[] = [];
+  const v1Items = await listCircleCiJobArtifacts('gh/Barela08/APQORA', 17, 'tok', async (url) => {
+    calls.push(String(url));
+    if (calls.length === 1) return new Response('not found', { status: 404 });
+    return new Response(JSON.stringify([{ path: 'apqora/bld_1/app.apk', url: 'https://output.circle-artifacts.com/app.apk' }]), {
+      status: 200,
+    });
+  });
+  assert.equal(calls.length, 2);
+  assert.equal(calls[0], 'https://circleci.com/api/v2/project/gh/Barela08/APQORA/17/artifacts');
+  assert.equal(calls[1], 'https://circleci.com/api/v1.1/project/gh/Barela08/APQORA/17/artifacts');
+  assert.equal(v1Items.length, 1);
 });
