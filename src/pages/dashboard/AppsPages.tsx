@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
@@ -169,27 +169,32 @@ export const AppDetailsPage: React.FC = () => {
   const [draftVersion, setDraftVersion] = useState('');
   const [draftOffline, setDraftOffline] = useState('');
   const [draftPermissions, setDraftPermissions] = useState<PermissionKey[]>(['internet']);
+  const syncedAppKeyRef = useRef<string>('');
 
   const appQuery = useQuery({
     queryKey: ['app', id],
-    queryFn: async () => {
-      const a = await getApplication(id!);
-      if (a) {
-        setDraftName(a.config.appName);
-        setDraftVersion(a.config.versionName);
-        setDraftOffline(a.config.offlineMessage);
-        const validIds = new Set<PermissionKey>(PERMISSION_CATALOG.map((p) => p.id));
-        const existingPerms: PermissionKey[] = Array.isArray(a.config.permissions)
-          ? a.config.permissions.filter((p): p is PermissionKey => validIds.has(p as PermissionKey))
-          : ['internet'];
-        setDraftPermissions(
-          existingPerms.includes('internet') ? existingPerms : ['internet', ...existingPerms]
-        );
-      }
-      return a;
-    },
+    queryFn: () => getApplication(id!),
     enabled: !!id,
   });
+
+  const app = appQuery.data;
+
+  useEffect(() => {
+    if (!app) return;
+    const syncKey = `${app.id}|${app.updatedAt || ''}`;
+    if (syncedAppKeyRef.current === syncKey) return;
+    syncedAppKeyRef.current = syncKey;
+    setDraftName(app.config.appName);
+    setDraftVersion(app.config.versionName);
+    setDraftOffline(app.config.offlineMessage);
+    const validIds = new Set<PermissionKey>(PERMISSION_CATALOG.map((p) => p.id));
+    const existingPerms: PermissionKey[] = Array.isArray(app.config.permissions)
+      ? app.config.permissions.filter((p): p is PermissionKey => validIds.has(p as PermissionKey))
+      : ['internet'];
+    setDraftPermissions(
+      existingPerms.includes('internet') ? existingPerms : ['internet', ...existingPerms]
+    );
+  }, [app]);
 
   const togglePermission = (permId: PermissionKey) => {
     if (permId === 'internet') return;
@@ -204,7 +209,6 @@ export const AppDetailsPage: React.FC = () => {
     enabled: !!id && !!user?.uid,
   });
 
-  const app = appQuery.data;
   const builds = buildsQuery.data ?? [];
 
   const handleSave = async () => {

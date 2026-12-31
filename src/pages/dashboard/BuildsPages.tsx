@@ -30,7 +30,7 @@ import {
   recordBuildDownload,
   saveBuildRecord,
 } from '../../lib/firestoreData';
-import type { BuildRecord } from '../../lib/types';
+import { PERMISSION_CATALOG, type BuildRecord } from '../../lib/types';
 import { formatBytes, formatDateTime } from '../../lib/validation';
 
 export const BuildHistoryPage: React.FC = () => {
@@ -569,6 +569,28 @@ export const BuildDetailPage: React.FC = () => {
                   </div>
                   <div className="font-mono text-[11px] break-all rounded-lg bg-slate-50 dark:bg-[#0B1117] border border-slate-200 dark:border-slate-800 px-3 py-2 text-slate-600 dark:text-slate-300">
                     {effectiveBuild.sha256Checksum}
+                  </div>
+                </div>
+              )}
+
+              {/* Included Permissions */}
+              {Array.isArray(effectiveBuild.permissions) && effectiveBuild.permissions.length > 0 && (
+                <div className="space-y-1.5">
+                  <div className="text-xs font-semibold text-slate-600 dark:text-slate-400">
+                    Included Permissions ({effectiveBuild.permissions.length})
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {effectiveBuild.permissions.map((permId) => {
+                      const def = PERMISSION_CATALOG.find((p) => p.id === permId);
+                      return (
+                        <span
+                          key={permId}
+                          className="inline-flex items-center px-2.5 py-1 rounded-md text-[11px] font-medium bg-emerald-50 text-emerald-800 border border-emerald-200 dark:bg-emerald-950/40 dark:text-emerald-300 dark:border-emerald-900"
+                        >
+                          {def ? def.label : permId}
+                        </span>
+                      );
+                    })}
                   </div>
                 </div>
               )}
