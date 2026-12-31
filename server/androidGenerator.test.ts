@@ -104,6 +104,20 @@ test('generateAndroidProjectZip configures startup permissions, CookieManager, a
     assert.match(mainKt, /injectNativeWebBridge\(\)/);
     assert.match(mainKt, /window\.Notification = ApqoraNotification/);
     assert.match(mainKt, /navigator\.permissions\.query/);
+    assert.match(mainKt, /setSupportMultipleWindows\(true\)/);
+    assert.match(mainKt, /override fun onCreateWindow/);
+    assert.match(mainKt, /override fun onCloseWindow/);
+    assert.match(mainKt, /fun isAllowedOAuthUrl/);
+    assert.match(mainKt, /accounts\.google\.com/);
+    assert.match(mainKt, /fun buildCleanMobileUserAgent/);
+    assert.ok(mainKt.includes('Regex("Version/\\\\d+\\\\.\\\\d+\\\\s*")'), 'Expected properly escaped Kotlin regex in buildCleanMobileUserAgent');
+    assert.ok(mainKt.includes('Regex("\\\\s{2,}")'), 'Expected properly escaped whitespace regex in buildCleanMobileUserAgent');
+    assert.match(mainKt, /requested_perms_set/);
+    assert.match(mainKt, /getStringSet\("requested_perms_set"/);
+
+    const popupSection = mainKt.slice(mainKt.indexOf('fun openPopupWindow'), mainKt.indexOf('fun configureWebView'));
+    assert.ok(popupSection.length > 0);
+    assert.doesNotMatch(popupSection, /addJavascriptInterface/);
 
     const bridgeKt = await zip.file(names.find((n) => n.endsWith('ApqoraBridge.kt'))!)!.async('string');
     assert.match(bridgeKt, /fun getPermissionState/);

@@ -230,10 +230,13 @@ function buildMainActivityKt(config: AppConfig): string {
 
 import android.Manifest
 import android.annotation.SuppressLint
+import android.app.Dialog
 import android.app.DownloadManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.Color
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.net.Uri
@@ -241,10 +244,14 @@ import android.net.http.SslError
 import android.os.Build
 import android.os.Bundle
 import android.os.Environment
-import android.view.View
-import android.webkit.CookieManager
-import android.graphics.Bitmap
+import android.os.Message
 import android.provider.Settings
+import android.view.Gravity
+import android.view.KeyEvent
+import android.view.View
+import android.view.ViewGroup
+import android.view.Window
+import android.webkit.CookieManager
 import android.webkit.GeolocationPermissions
 import android.webkit.PermissionRequest
 import android.webkit.SslErrorHandler
@@ -256,7 +263,10 @@ import android.webkit.WebResourceRequest
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import android.widget.FrameLayout
+import android.widget.LinearLayout
 import android.widget.ProgressBar
+import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
@@ -287,6 +297,8 @@ ${originsKotlin}
     private var pendingGeoCallback: GeolocationPermissions.Callback? = null
     private var pendingGeoOrigin: String? = null
     private var pendingWebPermissionRequest: PermissionRequest? = null
+    private var popupDialog: Dialog? = null
+    private var popupWebView: WebView? = null
 
     private val fileChooserLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
@@ -382,6 +394,7 @@ ${originsKotlin}
     }
 
     override fun onDestroy() {
+        closePopupWindow()
         CookieManager.getInstance().flush()
         webView.destroy()
         super.onDestroy()
@@ -394,6 +407,227 @@ ${originsKotlin}
             currentPageUrl = uri
             webView.loadUrl(uri)
         }
+    }
+
+    private fun buildCleanMobileUserAgent(base: String): String {
+        return base
+            .replace("; wv", "")
+            .replace(Regex("Version/\\\\d+\\\\.\\\\d+\\\\s*"), "")
+            .replace(Regex("\\\\s{2,}"), " ")
+            .trim()
+    }
+
+    private fun closePopupWindow() {
+        CookieManager.getInstance().flush()
+        val pv = popupWebView
+        popupWebView = null
+        val dlg = popupDialog
+        popupDialog = null
+        try {
+            if (dlg != null && dlg.isShowing) dlg.dismiss()
+        } catch (_: Exception) {}
+        try {
+            pv?.stopLoading()
+            (pv?.parent as? ViewGroup)?.removeView(pv)
+            pv?.destroy()
+        } catch (_: Exception) {}
+    }
+
+    @SuppressLint("SetJavaScriptEnabled")
+    private fun openPopupWindow(resultMsg: Message?): Boolean {
+        val msg = resultMsg ?: return false
+        closePopupWindow()
+
+        val dialog = Dialog(this, android.R.style.Theme_DeviceDefault_NoActionBar)
+        dialog.requestWindowFeature(Window.FEATURE_NO_TITLE)
+
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            )
+            setBackgroundColor(Color.WHITE)
+        }
+
+        val density = resources.displayMetrics.density
+        val header = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setBackgroundColor(Color.parseColor("#0F172A"))
+            val padH = (16 * density).toInt()
+            val padV = (12 * density).toInt()
+            setPadding(padH, padV, padH, padV)
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            )
+        }
+
+        val titleView = TextView(this).apply {
+            text = "Sign in"
+            setTextColor(Color.WHITE)
+            textSize = 15f
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            maxLines = 1
+        }
+
+        val closeBtn = TextView(this).apply {
+            text = "✕"
+            setTextColor(Color.WHITE)
+            textSize = 18f
+            val pad = (8 * density).toInt()
+            setPadding(pad, 0, pad, 0)
+            setOnClickListener { closePopupWindow() }
+        }
+
+        header.addView(titleView)
+        header.addView(closeBtn)
+
+        val popupProgress = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                (3 * density).toInt()
+            )
+            max = 100
+            visibility = View.GONE
+        }
+
+        // Popup WebView shares CookieManager with main WebView so OAuth sessions persist,
+        // and intentionally does NOT attach ApqoraNative JavascriptInterface.
+        val childWebView = WebView(this).apply {
+            layoutParams = FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            )
+            settings.apply {
+                javaScriptEnabled = true
+                domStorageEnabled = true
+                databaseEnabled = true
+                javaScriptCanOpenWindowsAutomatically = true
+                setSupportMultipleWindows(true)
+                useWideViewPort = true
+                loadWithOverviewMode = true
+                allowFileAccess = false
+                allowContentAccess = true
+                mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
+                userAgentString = buildCleanMobileUserAgent(userAgentString ?: "")
+            }
+        }
+
+        CookieManager.getInstance().setAcceptCookie(true)
+        CookieManager.getInstance().setAcceptThirdPartyCookies(childWebView, true)
+
+        childWebView.webViewClient = object : WebViewClient() {
+            override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
+                val url = request?.url?.toString() ?: return true
+                if (!url.startsWith("https://") && !url.startsWith("http://")) {
+                    return try {
+                        startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+                        true
+                    } catch (_: Exception) {
+                        true
+                    }
+                }
+                if (isAllowedNavigationUrl(url) || isAllowedOAuthUrl(url)) {
+                    return false
+                }
+                return when ("${config.externalLinkHandling}") {
+                    "block" -> {
+                        Toast.makeText(this@MainActivity, "External link blocked by app policy.", Toast.LENGTH_SHORT).show()
+                        true
+                    }
+                    "system_browser" -> {
+                        try {
+                            startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+                        } catch (_: Exception) {
+                            Toast.makeText(this@MainActivity, "No app available to open link.", Toast.LENGTH_SHORT).show()
+                        }
+                        closePopupWindow()
+                        true
+                    }
+                    else -> false
+                }
+            }
+
+            override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
+                val host = try { Uri.parse(url ?: "").host } catch (_: Exception) { null }
+                if (!host.isNullOrBlank()) titleView.text = host
+            }
+
+            override fun onPageFinished(view: WebView?, url: String?) {
+                popupProgress.visibility = View.GONE
+                CookieManager.getInstance().flush()
+            }
+
+            override fun onReceivedSslError(view: WebView?, handler: SslErrorHandler?, error: SslError?) {
+                handler?.cancel()
+                Toast.makeText(this@MainActivity, "Secure connection failed.", Toast.LENGTH_SHORT).show()
+                closePopupWindow()
+            }
+        }
+
+        childWebView.webChromeClient = object : WebChromeClient() {
+            override fun onProgressChanged(view: WebView?, newProgress: Int) {
+                popupProgress.visibility = if (newProgress < 100) View.VISIBLE else View.GONE
+                popupProgress.progress = newProgress
+            }
+
+            override fun onCloseWindow(window: WebView?) {
+                closePopupWindow()
+            }
+
+            override fun onCreateWindow(
+                view: WebView?,
+                isDialog: Boolean,
+                isUserGesture: Boolean,
+                nestedMsg: Message?
+            ): Boolean {
+                val transport = nestedMsg?.obj as? WebView.WebViewTransport ?: return false
+                transport.webView = childWebView
+                nestedMsg.sendToTarget()
+                return true
+            }
+        }
+
+        val container = FrameLayout(this).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                0,
+                1f
+            )
+            addView(childWebView)
+        }
+
+        root.addView(header)
+        root.addView(popupProgress)
+        root.addView(container)
+        dialog.setContentView(root)
+        dialog.setOnCancelListener { closePopupWindow() }
+        dialog.setOnKeyListener { _, keyCode, event ->
+            if (keyCode == KeyEvent.KEYCODE_BACK && event.action == KeyEvent.ACTION_UP) {
+                if (childWebView.canGoBack()) {
+                    childWebView.goBack()
+                } else {
+                    closePopupWindow()
+                }
+                true
+            } else {
+                false
+            }
+        }
+
+        popupDialog = dialog
+        popupWebView = childWebView
+        dialog.show()
+
+        val transport = msg.obj as? WebView.WebViewTransport ?: run {
+            closePopupWindow()
+            return false
+        }
+        transport.webView = childWebView
+        msg.sendToTarget()
+        return true
     }
 
     private fun configureWebView() {
@@ -423,11 +657,10 @@ ${originsKotlin}
             textZoom = 100
             allowFileAccess = false
             allowContentAccess = true
-            setSupportMultipleWindows(false)
+            setSupportMultipleWindows(true)
             mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
             mediaPlaybackRequiresUserGesture = false
-            val baseUa = userAgentString ?: ""
-            userAgentString = "\${baseUa.replace("; wv", "")} APQORA-Android/${sanitizeKotlinString(config.versionName)}".trim()
+            userAgentString = buildCleanMobileUserAgent(userAgentString ?: "")
         }
 
         // Thread-safe origin-restricted native bridge (never calls webView.url off main thread)
@@ -456,7 +689,7 @@ ${originsKotlin}
                         true
                     }
                 }
-                if (isAllowedNavigationUrl(url)) return false
+                if (isAllowedNavigationUrl(url) || isAllowedOAuthUrl(url)) return false
                 return when ("${config.externalLinkHandling}") {
                     "block" -> {
                         Toast.makeText(this@MainActivity, "External link blocked by app policy.", Toast.LENGTH_SHORT).show()
@@ -508,6 +741,19 @@ ${originsKotlin}
         }
 
         webView.webChromeClient = object : WebChromeClient() {
+            override fun onCreateWindow(
+                view: WebView?,
+                isDialog: Boolean,
+                isUserGesture: Boolean,
+                resultMsg: Message?
+            ): Boolean {
+                return openPopupWindow(resultMsg)
+            }
+
+            override fun onCloseWindow(window: WebView?) {
+                closePopupWindow()
+            }
+
             override fun onProgressChanged(view: WebView?, newProgress: Int) {
                 if ("${config.loadingIndicator}" == "progress_bar") {
                     progressBar.visibility = if (newProgress < 100) View.VISIBLE else View.GONE
@@ -818,11 +1064,12 @@ ${originsKotlin}
     }
 
     /**
-     * Prompts for ALL enabled runtime permissions upfront on first launch.
+     * Prompts for ALL enabled runtime permissions upfront, tracking each permission individually
+     * so newly added permissions (e.g. READ_CONTACTS) are still requested after an app upgrade.
      */
     private fun requestAllStartupPermissions() {
         val prefs = getSharedPreferences("apqora_prefs", Context.MODE_PRIVATE)
-        if (prefs.getBoolean("startup_perms_requested_v1", false)) return
+        val alreadyRequested = prefs.getStringSet("requested_perms_set", emptySet())?.toMutableSet() ?: mutableSetOf()
 
         val toRequest = linkedSetOf<String>()
         if (${hasCamera} && !hasPermission(Manifest.permission.CAMERA)) {
@@ -867,9 +1114,11 @@ ${originsKotlin}
             }
         }
 
-        prefs.edit().putBoolean("startup_perms_requested_v1", true).apply()
-        if (toRequest.isNotEmpty()) {
-            runtimePermissionLauncher.launch(toRequest.toTypedArray())
+        val newlyNeeded = toRequest.filter { !alreadyRequested.contains(it) }
+        if (newlyNeeded.isNotEmpty()) {
+            alreadyRequested.addAll(newlyNeeded)
+            prefs.edit().putStringSet("requested_perms_set", alreadyRequested).apply()
+            runtimePermissionLauncher.launch(newlyNeeded.toTypedArray())
         }
     }
 
@@ -892,6 +1141,65 @@ ${originsKotlin}
                 return uri.scheme == "https" || uri.scheme == "http"
             }
             false
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    /**
+     * Allows recognized HTTPS OAuth/SSO providers inside WebView navigation so popup and
+     * redirect sign-in flows preserve cookies/session in-app.
+     * IMPORTANT: ApqoraNative bridge is NEVER exposed to these origins.
+     */
+    private fun isAllowedOAuthUrl(url: String): Boolean {
+        return try {
+            val uri = Uri.parse(url)
+            if (uri.scheme != "https") return false
+            val host = uri.host?.lowercase() ?: return false
+            val exactHosts = setOf(
+                "accounts.google.com",
+                "accounts.youtube.com",
+                "myaccount.google.com",
+                "oauth2.googleapis.com",
+                "apis.google.com",
+                "content.googleapis.com",
+                "ssl.gstatic.com",
+                "www.gstatic.com",
+                "appleid.apple.com",
+                "login.microsoftonline.com",
+                "login.live.com",
+                "github.com",
+                "www.facebook.com",
+                "m.facebook.com",
+                "api.twitter.com",
+                "twitter.com",
+                "x.com",
+                "discord.com",
+                "auth0.com",
+                "clerk.accounts.dev"
+            )
+            if (exactHosts.contains(host)) return true
+            if (Regex("^accounts\\\\.google\\\\.[a-z.]{2,6}$").matches(host)) return true
+            val suffixes = listOf(
+                ".googleusercontent.com",
+                ".gstatic.com",
+                ".googleapis.com",
+                ".firebaseapp.com",
+                ".web.app",
+                ".auth0.com",
+                ".clerk.accounts.dev",
+                ".clerk.com",
+                ".accounts.dev",
+                ".supabase.co",
+                ".okta.com",
+                ".onelogin.com",
+                ".apple.com",
+                ".microsoftonline.com",
+                ".facebook.com",
+                ".github.com",
+                ".discord.com"
+            )
+            suffixes.any { host.endsWith(it) }
         } catch (_: Exception) {
             false
         }

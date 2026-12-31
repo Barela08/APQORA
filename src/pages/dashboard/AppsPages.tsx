@@ -25,7 +25,7 @@ import {
   saveBuildRecord,
   updateApplicationConfig,
 } from '../../lib/firestoreData';
-import type { AppConfig, BuildRecord } from '../../lib/types';
+import { PERMISSION_CATALOG, type AppConfig, type BuildRecord, type PermissionKey } from '../../lib/types';
 import { formatDate, formatDateTime, isSafeHttpUrl } from '../../lib/validation';
 
 export const MyAppsPage: React.FC = () => {
@@ -168,6 +168,7 @@ export const AppDetailsPage: React.FC = () => {
   const [draftName, setDraftName] = useState('');
   const [draftVersion, setDraftVersion] = useState('');
   const [draftOffline, setDraftOffline] = useState('');
+  const [draftPermissions, setDraftPermissions] = useState<PermissionKey[]>(['internet']);
 
   const appQuery = useQuery({
     queryKey: ['app', id],
@@ -177,11 +178,25 @@ export const AppDetailsPage: React.FC = () => {
         setDraftName(a.config.appName);
         setDraftVersion(a.config.versionName);
         setDraftOffline(a.config.offlineMessage);
+        const validIds = new Set<PermissionKey>(PERMISSION_CATALOG.map((p) => p.id));
+        const existingPerms: PermissionKey[] = Array.isArray(a.config.permissions)
+          ? a.config.permissions.filter((p): p is PermissionKey => validIds.has(p as PermissionKey))
+          : ['internet'];
+        setDraftPermissions(
+          existingPerms.includes('internet') ? existingPerms : ['internet', ...existingPerms]
+        );
       }
       return a;
     },
     enabled: !!id,
   });
+
+  const togglePermission = (permId: PermissionKey) => {
+    if (permId === 'internet') return;
+    setDraftPermissions((prev) =>
+      prev.includes(permId) ? prev.filter((p) => p !== permId) : [...prev, permId]
+    );
+  };
 
   const buildsQuery = useQuery({
     queryKey: ['app-builds', id, user?.uid],
@@ -198,16 +213,20 @@ export const AppDetailsPage: React.FC = () => {
     setFeedback('');
     setErrorMsg('');
     try {
+      const nextPermissions: PermissionKey[] = draftPermissions.includes('internet')
+        ? draftPermissions
+        : ['internet', ...draftPermissions];
       const nextConfig: AppConfig = {
         ...app.config,
         appName: draftName.trim() || app.config.appName,
         versionName: draftVersion.trim() || app.config.versionName,
         offlineMessage: draftOffline.trim(),
+        permissions: nextPermissions,
       };
       await updateApplicationConfig(app.id, nextConfig);
       await queryClient.invalidateQueries({ queryKey: ['app', app.id] });
       await queryClient.invalidateQueries({ queryKey: ['apps', user?.uid] });
-      setFeedback('Configuration updated.');
+      setFeedback('Configuration updated. Click Rebuild to apply changes to your APK.');
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Failed to save changes.');
     } finally {
@@ -224,12 +243,16 @@ export const AppDetailsPage: React.FC = () => {
     setRebuilding(true);
     setErrorMsg('');
     try {
+      const nextPermissions: PermissionKey[] = draftPermissions.includes('internet')
+        ? draftPermissions
+        : ['internet', ...draftPermissions];
       const nextConfig: AppConfig = {
         ...app.config,
         appName: draftName.trim() || app.config.appName,
         versionName: draftVersion.trim() || app.config.versionName,
         versionCode: app.config.versionCode + 1,
         offlineMessage: draftOffline.trim(),
+        permissions: nextPermissions,
       };
       await updateApplicationConfig(app.id, nextConfig);
 
@@ -428,9 +451,52 @@ export const AppDetailsPage: React.FC = () => {
             </div>
           </div>
 
-          <div className="text-xs text-slate-600 dark:text-slate-400">
-            <span className="font-semibold text-slate-800 dark:text-slate-200">Permissions:</span>{' '}
-            {app.config.permissions.join(', ')}
+          <div className="space-y-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-semibold text-slate-800 dark:text-slate-200">
+                Android Permissions ({draftPermissions.length} selected)
+              </span>
+              <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                Save or Rebuild to apply new permissions in the APK
+              </span>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              {PERMISSION_CATALOG.map((perm) => {
+                const checked = draftPermissions.includes(perm.id);
+                const locked = perm.id === 'internet';
+                return (
+                  <label
+                    key={perm.id}
+                    className={`flex items-start gap-2.5 rounded-lg border px-3 py-2.5 text-xs transition-colors ${
+                      checked
+                        ? 'border-emerald-500/60 bg-emerald-50/60 dark:bg-emerald-950/20'
+                        : 'border-slate-200 dark:border-slate-700/80 bg-slate-50/40 dark:bg-[#0B1117]'
+                    } ${locked ? 'opacity-80 cursor-not-allowed' : 'cursor-pointer hover:border-emerald-500/40'}`}
+                  >
+                    <input
+                      type="checkbox"
+                      checked={checked}
+                      disabled={locked}
+                      onChange={() => togglePermission(perm.id)}
+                      className="mt-0.5 rounded border-slate-300 text-emerald-700 focus:ring-emerald-600"
+                    />
+                    <div className="min-w-0 flex-1">
+                      <div className="font-semibold text-slate-800 dark:text-slate-200 flex items-center gap-1.5">
+                        <span>{perm.label}</span>
+                        {locked && (
+                          <span className="text-[10px] font-medium text-slate-500 dark:text-slate-400">
+                            (Required)
+                          </span>
+                        )}
+                      </div>
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                        {perm.description}
+                      </p>
+                    </div>
+                  </label>
+                );
+              })}
+            </div>
           </div>
 
           <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-slate-100 dark:border-slate-800">
